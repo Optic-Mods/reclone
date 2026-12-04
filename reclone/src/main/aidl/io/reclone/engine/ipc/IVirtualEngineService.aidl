@@ -1,6 +1,8 @@
 package io.reclone.engine.ipc;
 
 import io.reclone.engine.ipc.GuestProcessInfo;
+import io.reclone.engine.ipc.IGuestProcess;
+import io.reclone.engine.ipc.IGuestCallback;
 
 /** Host registry that guest processes attach to. Never exported outside ReClone. */
 interface IVirtualEngineService {
