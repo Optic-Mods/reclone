@@ -1,5 +1,7 @@
 package io.reclone.engine.ipc;
 
+import io.reclone.engine.ipc.GuestProcessInfo;
+
 /** Host registry that guest processes attach to. Never exported outside ReClone. */
 interface IVirtualEngineService {
     /** @return the slot id, or -1 when the info/token is invalid. */
