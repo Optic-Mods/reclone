@@ -544,12 +544,19 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'permission manifest is incomplete'; fi
 }
 
+check_cpp_symbols() {
+    printf '== Native symbol references\n'
+    python3 "$ROOT/tools/check_cpp_symbols.py"
+    if [ $? -eq 0 ]; then pass; else fail 'native code uses an undeclared identifier'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
 check_aidl
 check_virtual_components
 check_native
+check_cpp_symbols
 check_sources
 check_permissions
 

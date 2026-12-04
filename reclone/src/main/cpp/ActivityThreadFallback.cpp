@@ -36,7 +36,7 @@ jint installActivityThreadFallback(JNIEnv *env,
 
     // The exemption must be in place first: without it these GetFieldID calls are refused for
     // hidden members and the fallback would fail for exactly the reason it exists.
-    if (hiddenApiStatus() != kHiddenApiOk) {
+    if (hiddenApiStatus() != HIDDEN_API_OK) {
         disableHiddenApiRestrictions(env);
     }
 
