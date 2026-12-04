@@ -13,6 +13,15 @@ namespace reclone {
  */
 void *findSymbol(const char *libraryName, const char *symbolName);
 
+/**
+ * Resolves a symbol by parsing the library's ELF image, falling back to {@link #findSymbol}.
+ *
+ * <p>This is required for {@code libart.so}: it lives in a non-public linker namespace, so
+ * {@code dlopen}/{@code dlsym} cannot reach it from an app process and return null even though
+ * the library is mapped. Anything resolved through Dobby's ELF resolver works regardless.
+ */
+void *findElfSymbol(const char *libraryName, const char *symbolName);
+
 /** Resolves a symbol from the global namespace (dlsym(RTLD_DEFAULT)). */
 void *findGlobalSymbol(const char *symbolName);
 

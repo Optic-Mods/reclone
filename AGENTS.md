@@ -70,6 +70,12 @@
 - The engine is native-first: hidden-API exemption, libc storage isolation and `nativeLoad`
   redirection live in `reclone/src/main/cpp` (`libreclone.so`). Java cannot lift hidden-API policy
   (the runtime checks the caller's domain), so do not "simplify" `HiddenApi` back into a Java call.
+- The lift runs from `JNI_OnLoad` (auto, no native method needed) and `GuestRuntime.bootstrap`
+  only forces the library to load and reports the outcome.
+- Resolve `libart.so` symbols with `findElfSymbol` (Dobby's ELF parser), **never** `findSymbol`:
+  `libart.so` sits in a non-public linker namespace, so `dlopen`/`dlsym` return null even though it
+  is mapped. That one mistake made both the hidden-API lift and `nativeLoad` silently decline
+  (`hiddenApi=UNAVAILABLE`, `nativeLoad=false`) while `libc` hooks still worked.
 - Dobby is vendored as prebuilt static libs for `arm64-v8a` and `armeabi-v7a` only. `abiFilters`
   and `third_party/dobby` must stay in sync (`tools/verify_static.sh` enforces it); adding an ABI
   requires a Dobby build for it.

@@ -135,6 +135,14 @@ public final class GuestRuntime implements GuestEnvironment {
         // reporting. Failures are caught explicitly instead.
         Log.install(hostContext);
         Log.i(TAG, "bootstrap requested in " + Log.processName());
+
+        // Load the native core first and apply the hidden-API exemption before anything below
+        // reflects into the framework. The lift itself happens inside JNI_OnLoad, so this call is
+        // what maps libreclone.so and reports the outcome; every later step runs unrestricted.
+        int hiddenApi = NativeCore.prepareHiddenApi();
+        if (hiddenApi != NativeCore.HIDDEN_API_OK) {
+            Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)");
+        }
         if (payload == null) {
             Log.w(TAG, "bootstrap without a payload");
             return null;
@@ -257,10 +265,8 @@ public final class GuestRuntime implements GuestEnvironment {
                                              File filesDir,
                                              File libDir,
                                              File externalDir) {
-        int hiddenApi = NativeCore.prepareHiddenApi();
-        if (hiddenApi != NativeCore.HIDDEN_API_OK) {
-            Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)");
-        }
+        // Already applied in bootstrap (and reported there); this only reads the cached status.
+        NativeCore.prepareHiddenApi();
 
         File procDir = new File(filesDir, "proc");
         procDir.mkdirs();

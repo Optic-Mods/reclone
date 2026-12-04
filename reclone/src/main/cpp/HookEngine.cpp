@@ -44,6 +44,22 @@ void *findSymbol(const char *libraryName, const char *symbolName) {
     return symbol;
 }
 
+void *findElfSymbol(const char *libraryName, const char *symbolName) {
+    if (libraryName == nullptr || symbolName == nullptr) {
+        return nullptr;
+    }
+    // Parse the ELF image on disk rather than asking the linker. libart.so is not reachable
+    // through dlopen()/dlsym() from an app namespace, which is why every libart lookup used to
+    // fail silently and both the hidden-API lift and the nativeLoad redirect declined. This is
+    // the same approach BlackBox takes with SandHook's ElfImg.
+    void *symbol = DobbySymbolResolver(libraryName, symbolName);
+    if (symbol != nullptr) {
+        LOGD("findElfSymbol: %s at %p in %s", symbolName, symbol, libraryName);
+        return symbol;
+    }
+    return findSymbol(libraryName, symbolName);
+}
+
 void *findGlobalSymbol(const char *symbolName) {
     if (symbolName == nullptr) {
         return nullptr;
@@ -79,7 +95,7 @@ bool hookSymbol(const char *libraryName,
                 const char *symbolName,
                 void *replacement,
                 void **original) {
-    void *target = findSymbol(libraryName, symbolName);
+    void *target = findElfSymbol(libraryName, symbolName);
     if (target == nullptr) {
         target = findGlobalSymbol(symbolName);
     }

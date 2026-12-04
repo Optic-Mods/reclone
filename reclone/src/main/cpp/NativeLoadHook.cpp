@@ -89,7 +89,7 @@ int installNativeLoadHook(const char *guestLibDir) {
 
     void *target = nullptr;
     for (int i = 0; kCandidates[i] != nullptr && target == nullptr; ++i) {
-        target = findSymbol("libart.so", kCandidates[i]);
+        target = findElfSymbol("libart.so", kCandidates[i]);
         if (target == nullptr) {
             target = findGlobalSymbol(kCandidates[i]);
         }

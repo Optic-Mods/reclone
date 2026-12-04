@@ -108,13 +108,14 @@ bool applyThroughArtSymbol(JNIEnv *env) {
     static const char *kCandidates[] = {
             "_ZN3artL32VMRuntime_setHiddenApiExemptionsEP7_JNIEnvP7_jclassP13_jobjectArray",
             "_ZN3art9VMRuntime22setHiddenApiExemptionsEP7_JNIEnvP7_jclassP13_jobjectArray",
-            "_ZN3art9hiddenapi25SetHiddenApiExemptionsERKNSt3__16vectorINS_9ArtMethod",
+            // Some builds export only the demangled name; BlackBox searches this form too.
+            "art::VMRuntime::setHiddenApiExemptions(_JNIEnv*, _jclass*, _jobjectArray*)",
             nullptr,
     };
 
     void *target = nullptr;
     for (int i = 0; kCandidates[i] != nullptr && target == nullptr; ++i) {
-        target = findSymbol("libart.so", kCandidates[i]);
+        target = findElfSymbol("libart.so", kCandidates[i]);
         if (target != nullptr) {
             LOGI("hidden API: using %s", kCandidates[i]);
         }
@@ -170,18 +171,26 @@ bool applyThroughJni(JNIEnv *env) {
     }
 
     jobjectArray exemptions = buildWildcardArray(env);
-    if (exemptions != nullptr) {
-        env->CallVoidMethod(runtime, setExemptions, exemptions);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            LOGW("hidden API: JNI fallback was refused");
-        }
-        env->DeleteLocalRef(exemptions);
+    if (exemptions == nullptr) {
+        env->DeleteLocalRef(runtime);
+        env->DeleteLocalRef(vmRuntimeClass);
+        return false;
+    }
+
+    env->CallVoidMethod(runtime, setExemptions, exemptions);
+    env->DeleteLocalRef(exemptions);
+
+    // A refusal used to be reported as success, which is how this path could "work" and still
+    // leave the process restricted. Treat the thrown exception as the failure it is.
+    bool refused = env->ExceptionCheck();
+    if (refused) {
+        env->ExceptionClear();
+        LOGW("hidden API: JNI fallback was refused");
     }
 
     env->DeleteLocalRef(runtime);
     env->DeleteLocalRef(vmRuntimeClass);
-    return true;
+    return !refused;
 }
 
 }  // namespace
