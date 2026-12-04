@@ -1,24 +1,26 @@
 package io.reclone.engine.process
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import io.reclone.engine.ipc.EngineBinderRegistry
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestObserver
 import io.reclone.engine.ipc.GuestProcessInfo
-import io.reclone.engine.runtime.GuestProcessService
-import io.reclone.engine.runtime.GuestProcessSlot0
-import io.reclone.engine.runtime.GuestProcessSlot1
-import io.reclone.engine.runtime.GuestProcessSlot2
-import io.reclone.engine.runtime.GuestProcessSlot3
+import io.reclone.engine.launch.LaunchSpec
+import io.reclone.engine.runtime.GuestProcessContract
+import io.reclone.engine.virtual.VirtualComponentCatalog
 import java.util.UUID
 
 /**
- * Starts real OS processes from the manifest-declared guest service pool and
- * tracks their lifecycle through the host Binder registry.
+ * Starts real OS processes from the generated `:guestN` pool and tracks their lifecycle
+ * through the host Binder registry.
  *
- * A guest attaches back with its real pid and process name; slots are released
- * when its binder dies or when the host requests a stop.
+ * Each slot is a distinct generated service declared with `android:process=":guestN"`, so the
+ * platform forks a separate process (with its own ClassLoader, static state and crash domain)
+ * and the guest attaches back with its real pid. Slots are released when the guest binder dies,
+ * when the host stops it, or when startup fails — a failed start never keeps the index.
  */
 class BinderProcessAllocator(
     private val context: Context,
@@ -41,25 +43,29 @@ class BinderProcessAllocator(
         transport.addObserver(detachObserver)
     }
 
-    override fun allocate(packageName: String, userId: Int): ProcessSlot? {
-        // Never hand the same :guestN service to two live slots.
+    override fun allocate(packageName: String, userId: Int, launch: LaunchSpec?): ProcessSlot? {
         val index = synchronized(lock) {
-            val used = slots.values.mapNotNull {
-                it.processName.removePrefix(":guest").toIntOrNull()
-            }.toSet()
-            (0 until GUEST_SERVICES.size).firstOrNull { it !in used }
-        } ?: return null
+            val used = slots.values.map { it.index }.toSet()
+            (0 until VirtualComponentCatalog.slotCount).firstOrNull { it !in used }
+        } ?: run {
+            Log.w(TAG, "no free guest slot for $packageName (pool size ${VirtualComponentCatalog.slotCount})")
+            return null
+        }
 
-        val token = UUID.randomUUID().toString()
+        val token = launch?.token ?: UUID.randomUUID().toString()
         val numericSlot = EngineBinderRegistry.allocateSlot(token)
+        val processName = VirtualComponentCatalog.processName(index)
         val slot = ProcessSlot(
             id = "slot-$numericSlot",
             packageName = packageName,
             userId = userId,
             token = token,
-            processName = ":guest$index"
+            processName = processName,
+            index = index
         )
-        if (!startGuest(slot, index)) {
+
+        val spec = launch?.copy(slot = index, processName = processName, token = token)
+        if (!startGuest(slot, spec)) {
             EngineBinderRegistry.unregister(numericSlot)
             return null
         }
@@ -76,9 +82,7 @@ class BinderProcessAllocator(
             // Guest may already be gone; unregistering below is still required.
         }
         transport.unregisterGuest(numericSlot)
-        val index = slot.processName.removePrefix(":guest").toIntOrNull() ?: 0
-        val service = GUEST_SERVICES.getOrNull(index) ?: return true
-        context.stopService(Intent(context, service))
+        stopService(slot.index)
         return true
     }
 
@@ -86,28 +90,43 @@ class BinderProcessAllocator(
         slots.values.toList()
     }
 
-    private fun startGuest(slot: ProcessSlot, index: Int): Boolean {
-        val service = GUEST_SERVICES.getOrNull(index) ?: return false
-        val intent = Intent(context, service).apply {
-            putExtra(GuestProcessService.EXTRA_SLOT_ID, slot.id.removePrefix("slot-").toInt())
-            putExtra(GuestProcessService.EXTRA_PACKAGE_NAME, slot.packageName)
-            putExtra(GuestProcessService.EXTRA_USER_ID, slot.userId)
-            putExtra(GuestProcessService.EXTRA_TOKEN, slot.token)
-            putExtra(GuestProcessService.EXTRA_PROCESS_NAME, slot.processName)
+    private fun startGuest(slot: ProcessSlot, spec: LaunchSpec?): Boolean {
+        if (slot.index < 0 || !VirtualComponentCatalog.isValidSlot(slot.index)) return false
+        val intent = if (spec != null) {
+            GuestProcessContract.intentFor(context, spec)
+        } else {
+            // Slot-only start (diagnostics): the service still reports its process identity.
+            Intent().setComponent(
+                ComponentName(
+                    context.packageName,
+                    VirtualComponentCatalog.serviceClassName(slot.index)
+                )
+            ).apply {
+                putExtra(GuestProcessContract.EXTRA_SLOT_INDEX, slot.index)
+                putExtra(GuestProcessContract.EXTRA_PACKAGE_NAME, slot.packageName)
+                putExtra(GuestProcessContract.EXTRA_USER_ID, slot.userId)
+                putExtra(GuestProcessContract.EXTRA_TOKEN, slot.token)
+                putExtra(GuestProcessContract.EXTRA_PROCESS_NAME, slot.processName)
+            }
         }
         return try {
             context.startService(intent) != null
         } catch (error: Throwable) {
+            Log.w(TAG, "could not start ${slot.processName}", error)
             false
         }
     }
 
-    private companion object {
-        val GUEST_SERVICES = arrayOf(
-            GuestProcessSlot0::class.java,
-            GuestProcessSlot1::class.java,
-            GuestProcessSlot2::class.java,
-            GuestProcessSlot3::class.java
+    private fun stopService(index: Int) {
+        if (!VirtualComponentCatalog.isValidSlot(index)) return
+        val component = ComponentName(
+            context.packageName,
+            VirtualComponentCatalog.serviceClassName(index)
         )
+        runCatching { context.stopService(Intent().setComponent(component)) }
+    }
+
+    private companion object {
+        const val TAG = "ReCloneSlots"
     }
 }

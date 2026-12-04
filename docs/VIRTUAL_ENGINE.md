@@ -1,0 +1,143 @@
+# Virtual app engine — architecture
+
+This document describes how ReClone runs a virtual application, where the boundaries are, and
+which parts of the reference implementation (`reference/NewBlackbox`) each piece follows.
+
+## Why the engine is native-first
+
+Three requirements cannot be met from Java:
+
+| Requirement | Why Java is not enough | Where it lives |
+| --- | --- | --- |
+| Hidden-API exemption | ART evaluates hidden-API policy against the **caller's domain**. A Java caller is always in the "application" domain, so `VMRuntime.setHiddenApiExemptions` is refused or ignored. Called from JNI, the platform entry point is reachable and the exemption applies process-wide. | `src/main/cpp/HiddenApi.cpp` |
+| Storage isolation | `java.io`, SQLite, `SharedPreferences`, native `fopen` and every NDK library funnel through libc. Patching only the Java layer leaves native consumers unisolated. | `src/main/cpp/IOUniformer.cpp` |
+| Guest native libraries | A virtual APK's `.so` files load only if `Runtime.nativeLoad` is pointed at that package's extracted `lib/<abi>` directory. | `src/main/cpp/NativeLoadHook.cpp` |
+
+The Java layer (`io.reclone.engine.hook`, `io.reclone.engine.runtime.guest`) builds on top of that
+core. It never assumes a capability exists: `NativeCore` reports `OK` / `PARTIAL` / `UNAVAILABLE`
+and the engine keeps running in a degraded, clearly reported mode instead of crashing.
+
+`libreclone.so` is loaded through `NativeCore.load()`, which catches every failure. If the library
+is missing or a hook cannot be installed, the process still starts.
+
+## Launch sequence
+
+1. **Reserve** — `LaunchCoordinator.prepare()` validates the installed copy, reserves a
+   `LaunchSession` (one live session per package) and allocates a free `:guestN` slot.
+2. **Spawn** — the host starts `GuestProxyServiceN`, which the platform instantiates *in*
+   `:guestN`. The launch payload (package, APK path, user, slot, token) travels on that intent, so a
+   guest can never be pointed at another package's APK by a later call.
+3. **Bootstrap** — `GuestRuntime.bootstrap()` runs inside the guest process, in this order:
+   hidden-API exemption → storage rules and libc hooks → classloader, resources, guest context →
+   hooks → guest `Application.onCreate()`. The order is deliberate: a guest `Application` that
+   touches a file or loads a `.so` must already be isolated.
+4. **Launch screen** — `LaunchActivity` (Java, framework widgets) shows the icon, the app name and
+   an indeterminate ring while steps 1–3 happen.
+5. **Hand-off** — the host starts `GuestProxyActivityN`, which genuinely lives in `:guestN`, so the
+   system reuses the already-prepared process.
+6. **Rewrite** — `HandlerCallbackHook` intercepts `LAUNCH_ACTIVITY` (pre-P) or
+   `EXECUTE_TRANSACTION` + `LaunchActivityItem` (P+) and replaces the intent's component and
+   `ActivityInfo` with the guest's real activity. `GuestInstrumentation` then creates that class
+   with the guest classloader and applies guest resources and theme.
+
+If step 6 fails, `ProxyActivity` finishes immediately and logs the reason instead of showing a
+blank window.
+
+## Storage isolation
+
+`IOUniformer` inline-hooks the libc entry points that every file access passes through:
+`open`, `openat`, `fopen`, `stat`, `lstat`, `access`, `faccessat`, `unlink`, `unlinkat`, `rename`,
+`renameat`, `mkdir`, `mkdirat`, `opendir`, `rmdir`, `readlink`, `statfs`, `__statfs` (plus
+`stat64`/`lstat64` on 32-bit). A rule table maps guest-visible paths onto per-package directories:
+
+| Guest sees | Real location |
+| --- | --- |
+| `/data/data/<pkg>`, `/data/user/0/<pkg>`, `/data/user_de/0/<pkg>` | `files/virtual/<user>/<pkg>/data` |
+| `/data/app/<pkg>` | the installed APK's directory |
+| `/storage/emulated/0/Android/{data,obb}/<pkg>` | `files/virtual/<user>/<pkg>/external` |
+
+Rules are longest-prefix-wins, only apply to absolute paths, and never touch host-owned paths
+(explicit whitelist). `/proc/self/maps` and `/proc/self/cmdline` are redirected to sanitised copies
+so a guest cannot trivially read host mappings or the host's command line. Unmatched paths pass
+through untouched, so the host keeps normal access.
+
+## Hooks
+
+| Hook | Purpose |
+| --- | --- |
+| `ContextHook` | Points `LoadedApk.mClassLoader` at the guest APK, clears `mSecurityViolation`. |
+| `InstrumentationHook` | Installs `GuestInstrumentation` (guest classloader, resources, theme, permission interception). |
+| `HandlerCallbackHook` | Rewrites a proxy launch into the guest activity, per API level. |
+| `PackageManagerHook`, `ActivityManagerHook`, `AppOpsHook` | Serve guest permission checks from the host's decision store. |
+
+Hooks are independent: `HookManager` attempts each one and records failures, so a change in one
+Android release degrades one capability instead of breaking the launch.
+
+### ActivityThread: Java first, native fallback
+
+`ActivityThread` is the one place where Java reflection is routinely refused: `mH` and
+`mInstrumentation` are hidden members, and on a hardened device the reflective lookup fails even
+though the process is healthy. Losing those two fields means the guest activity never replaces the
+proxy, so the app appears not to start.
+
+Installation therefore runs in two passes:
+
+1. **Java** — `HandlerCallbackHook` sets a `Handler.Callback` on `mH`; `InstrumentationHook` swaps
+   in `GuestInstrumentation`. Cheap, debuggable, no JNI dependency.
+2. **Native** — if either step reports failure, `NativeActivityThreadFallback` calls
+   `NativeCore.installActivityThreadFallback(...)`, which writes the same fields through JNI
+   (`SetObjectField` on `mH` → `mCallback`, and on `mInstrumentation`). The JNI lookups succeed
+   because the native side lifts the hidden-API restriction first — the reason the fallback works
+   exactly where the Java path does not.
+
+Both paths share `LaunchRewriter`, so the launch is identical whichever one installed. The fallback
+reports a bit mask (1 = handler callback, 2 = instrumentation); a mask of 0 means launches will not
+be rewritten and the proxy activity runs instead.
+
+## Permissions
+
+Guest permission requests are intercepted in `GuestInstrumentation.execStartActivity` (the
+framework's own `ACTION_REQUEST_PERMISSIONS` intent), forwarded to the host, and shown with the
+platform dialog by `PermissionActivity`. Results are returned by session token and delivered
+through the standard `onRequestPermissionsResult` path.
+
+**Deliberate divergence from the reference:** BCore answers permission checks with unconditional
+grants for audio, storage and notification permissions. That bypasses Android's security model, so
+ReClone does not do it: a denial stays a denial, and a permission the host never declared is
+reported as denied rather than granted.
+
+## Component generation
+
+`:virtual-components` generates, from the single `virtualSlotCount` property (default 4):
+
+- `GuestProxyActivityN`, `GuestProxyServiceN`, `GuestProxyProviderN`, `GuestProxyReceiverN`
+- a manifest declaring them in `android:process=":guestN"` with per-slot provider authorities
+
+Both come from the same renderer, so they cannot drift. Generation runs at configuration time
+because AGP reads source sets and the manifest while configuring. `verifyVirtualComponents`
+re-renders into a scratch directory and compares, and runs as part of `check`.
+
+The engine addresses these classes by name only (`VirtualComponentCatalog`), so `:reclone` has no
+dependency on `:virtual-components` and there is no cycle.
+
+A build-time script that patched `app/src/main/AndroidManifest.xml` (Option B) was rejected: it
+mutates tracked sources, conflicts with the manifest merger, and creates merge conflicts.
+
+## Native build
+
+- Vendored backend: **Dobby** (Apache-2.0) as a prebuilt static library, the same inline-hook
+  backend BCore uses. `HookEngine` wraps it so the rest of the engine never calls Dobby directly.
+- ABIs: `arm64-v8a`, `armeabi-v7a` — exactly the ABIs with a vendored prebuilt. `abiFilters` and
+  `third_party/dobby` are kept in sync by `tools/verify_static.sh`; adding an ABI requires a Dobby
+  build for it.
+- NDK `26.3.11579264`, CMake `3.22.1`, `-fvisibility=hidden -fno-exceptions -fno-rtti -O2`.
+
+## What is not implemented
+
+- Guest **services**, **content providers** and **broadcast receivers** are not dispatched yet.
+  The proxy components exist so the process namespace and the component table are in place, but
+  only activities are launched into the guest.
+- Guest `ContentProvider`s declared in a virtual APK are not installed.
+- Multi-user virtual profiles beyond user id 0 are modelled but not exercised.
+- Native libraries that depend on a specific load order or on `System.loadLibrary` from a
+  secondary classloader may still fail; `nativeLoad` redirection covers the common case.

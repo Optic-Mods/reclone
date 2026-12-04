@@ -5,7 +5,7 @@ import android.content.Context
 /**
  * The only contract the application layer is allowed to use.
  *
- * Implementations may delegate to a Binder service, native hooks or a process
+ * Implementations may delegate to Binder services, a guest runtime or a process
  * manager; none of those details leak through this interface.
  */
 interface VirtualEngine {
@@ -28,14 +28,44 @@ interface VirtualEngine {
 
     fun uninstall(packageName: String, userId: Int = 0): Boolean
 
-    /** Attempts to start a virtual app. Returns an explicit failure when unsupported. */
+    /**
+     * Starts a virtual app. The engine shows its own launch screen, prepares the guest
+     * process and then hands over to the guest activity, so this returns as soon as the
+     * launch session exists.
+     */
     fun launch(packageName: String, userId: Int = 0): LaunchResult
+
+    /**
+     * Reserves a launch session and spawns the guest process without showing the launch
+     * screen. Used by the engine's launch activity; host apps should call [launch].
+     */
+    fun prepareLaunch(packageName: String, userId: Int = 0): LaunchResult
+
+    /** Cancels a pending launch and stops a guest process that was only starting up. */
+    fun cancelLaunch(sessionId: Int): Boolean
+
+    /** Live launch sessions, newest last. */
+    fun activeSessions(): List<LaunchSessionInfo>
+
+    /** Real guest processes with their pid and `:guestN` process name. */
+    fun processes(): List<RunningProcessInfo>
+
+    /** Permissions declared by a virtual app together with their effective state. */
+    fun permissions(packageName: String, userId: Int = 0): List<VirtualPermission>
+
+    /** Records a user decision for one virtual permission. Returns false for unknown permissions. */
+    fun updatePermission(
+        packageName: String,
+        permission: String,
+        granted: Boolean,
+        userId: Int = 0
+    ): Boolean
 
     fun stop(packageName: String, userId: Int = 0): Boolean
 
     fun clearData(packageName: String, userId: Int = 0): Boolean
 
-    /** Process slots currently allocated by the engine (diagnostics / future IPC). */
+    /** Process slots currently allocated by the engine (diagnostics). */
     fun runningProcesses(): List<String>
 
     fun addCallback(callback: VirtualEngineCallback)
@@ -49,4 +79,7 @@ interface VirtualEngineCallback {
     fun onAppStateChanged(packageName: String, status: VirtualAppStatus) {}
     fun onEngineStateChanged(state: EngineState) {}
     fun onConfigurationChanged(configuration: EngineConfiguration) {}
+
+    /** Fired for every launch stage change so the UI can reflect the real guest state. */
+    fun onLaunchSessionChanged(session: LaunchSessionInfo) {}
 }

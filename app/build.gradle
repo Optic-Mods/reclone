@@ -78,6 +78,9 @@ android {
 
 dependencies {
     implementation project(':reclone')
+    // Merges the generated proxy components (activities/services/providers/receivers) into the
+    // final manifest. Without this dependency the generated manifest never reaches the APK.
+    implementation project(':virtual-components')
 
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'

@@ -4,9 +4,13 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import android.util.Log
 import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.ipc.IGuestCallback
 import io.reclone.engine.ipc.IGuestProcess
+import io.reclone.engine.ipc.PermissionRequest
+import io.reclone.engine.runtime.guest.GuestInstrumentation
+import io.reclone.engine.runtime.guest.GuestPermissionState
 
 /**
  * Runs inside one of the :guestN processes. It reports its real pid/process name
@@ -22,6 +26,48 @@ open class GuestProcessService : Service() {
         override fun getInfo(): GuestProcessInfo = processInfo
 
         override fun stop() {
+            stopSelf()
+        }
+
+        override fun onLaunchResult(sessionId: Int, success: Boolean, message: String?) {
+            runCatching { GuestFramework.host?.reportLaunchResult(sessionId, success, message.orEmpty()) }
+                .onFailure { Log.w(TAG, "reportLaunchResult failed", it) }
+        }
+
+        override fun onPermissionRequest(
+            sessionId: Int,
+            requestId: Int,
+            permissions: Array<out String>?
+        ) {
+            val request = PermissionRequest(
+                sessionId,
+                requestId,
+                processInfo.packageName,
+                processInfo.userId,
+                permissions ?: emptyArray()
+            )
+            runCatching { GuestFramework.host?.requestGuestPermission(request) }
+                .onFailure { Log.w(TAG, "requestGuestPermission failed", it) }
+        }
+
+        override fun onPermissionResult(
+            sessionId: Int,
+            requestId: Int,
+            permissions: Array<out String>?,
+            grantResults: IntArray?
+        ) {
+            // The decision has to land in the guest's own state *and* reach the activity that is
+            // waiting for it, exactly like a platform result.
+            GuestPermissionState.apply(permissions, grantResults)
+            GuestInstrumentation.deliverPermissionResult(
+                requestId,
+                permissions ?: emptyArray(),
+                grantResults ?: IntArray(0)
+            )
+        }
+
+        override fun onSessionCancelled(sessionId: Int, reason: String?) {
+            Log.i(TAG, "session $sessionId cancelled: ${reason.orEmpty()}")
             stopSelf()
         }
     }
@@ -70,6 +116,8 @@ open class GuestProcessService : Service() {
         const val EXTRA_USER_ID = "io.reclone.engine.extra.USER_ID"
         const val EXTRA_TOKEN = "io.reclone.engine.extra.TOKEN"
         const val EXTRA_PROCESS_NAME = "io.reclone.engine.extra.PROCESS_NAME"
+
+        private const val TAG = "ReCloneGuestService"
     }
 }
 

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+        Explicit switch style.
+
+        SwitchCompat reads `showText` (default: true) and `textOn`/`textOff` (default: null)
+        from its defStyleAttr. `MaterialSwitch` passes `R.attr.materialSwitchStyle`, which is
+        only defined by Material3 themes. Because Theme.ReClone is a Material2 theme, that
+        lookup returned nothing, leaving showText=true with both texts null; onMeasure() then
+        built a StaticLayout from a null CharSequence and threw NullPointerException on
+        Android 14 (StaticLayout.<init> <- SwitchCompat.makeLayout <- onMeasure).
+
+        The parent below is the AppCompat switch: theme-independent, and it already sets
+        showText=false. Nothing may rely on the *theme* to supply the on/off text, so this
+        style states both values explicitly as well.
+    -->
+    <style name="Widget.ReClone.CompoundButton.MaterialSwitch"
+        parent="Widget.AppCompat.CompoundButton.Switch">
+        <item name="showText">false</item>
+        <item name="android:textOn">@string/switch_on</item>
+        <item name="android:textOff">@string/switch_off</item>
+    </style>
+
+</resources>

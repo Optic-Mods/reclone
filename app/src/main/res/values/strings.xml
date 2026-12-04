@@ -25,6 +25,10 @@
     <string name="daemon">Keep engine alive</string>
     <string name="vpn_mode">Route traffic through VPN</string>
     <string name="allow_screenshots">Allow screenshots</string>
+    <!-- On/off glyph text for switches. Hidden by showText=false in the switch style, but
+         never null: a null CharSequence crashes SwitchCompat during measurement. -->
+    <string name="switch_on">On</string>
+    <string name="switch_off">Off</string>
     <string name="settings_note">These options describe the target engine behaviour. Restart ReClone after changing a setting.</string>
     <string name="state_label">State: %1$s</string>
     <string name="version_label">Engine version: %1$s</string>

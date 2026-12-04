@@ -1,0 +1,419 @@
+package io.reclone.engine.runtime.guest;
+
+import android.app.Application;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+import dalvik.system.PathClassLoader;
+import io.reclone.engine.hook.HiddenApi;
+import io.reclone.engine.hook.HookManager;
+import io.reclone.engine.hook.hooks.ActivityManagerHook;
+import io.reclone.engine.hook.hooks.AppOpsHook;
+import io.reclone.engine.hook.hooks.ContextHook;
+import io.reclone.engine.hook.hooks.HandlerCallbackHook;
+import io.reclone.engine.hook.hooks.InstrumentationHook;
+import io.reclone.engine.hook.hooks.NativeActivityThreadFallback;
+import io.reclone.engine.hook.hooks.PackageManagerHook;
+import io.reclone.engine.nativebridge.NativeCore;
+import io.reclone.engine.runtime.GuestProcessContract;
+import io.reclone.engine.virtual.VirtualComponentCatalog;
+
+/**
+ * Boots the virtual runtime inside a {@code :guestN} process.
+ *
+ * <p>Order matters and is deliberate:
+ *
+ * <ol>
+ *   <li>hidden-API exemption — everything below reads framework internals;
+ *   <li>storage rules and libc hooks — a guest {@code Application} that touches a file or loads a
+ *       {@code .so} in its constructor must already be isolated;
+ *   <li>classloader, resources and guest context;
+ *   <li>hooks, so the first activity the framework creates is already rewritten and instrumented;
+ *   <li>{@code Application.onCreate()}, which is guest code and therefore runs last.
+ * </ol>
+ *
+ * <p>Every step is checked. When one cannot be completed the runtime reports what is degraded and
+ * the process still runs, rather than pretending isolation succeeded or crashing on launch.
+ */
+public final class GuestRuntime implements GuestEnvironment {
+
+    private static final String TAG = "ReCloneGuest";
+
+    private static volatile GuestRuntime sInstance;
+
+    private final String packageName;
+    private final int userId;
+    private final int slot;
+    private final String apkPath;
+    private final File dataDir;
+    private final File externalDir;
+    private final File libDir;
+    private final ClassLoader classLoader;
+    private final Resources resources;
+    private final Map<String, ActivityInfo> activities;
+    private final ApplicationInfo applicationInfo;
+    private final String proxyActivityClassName;
+    private final GuestContext context;
+
+    private Application application;
+    private volatile boolean ready;
+
+    private GuestRuntime(String packageName,
+                         int userId,
+                         int slot,
+                         String apkPath,
+                         File dataDir,
+                         File externalDir,
+                         File libDir,
+                         ClassLoader classLoader,
+                         Resources resources,
+                         Map<String, ActivityInfo> activities,
+                         ApplicationInfo applicationInfo,
+                         GuestContext context) {
+        this.packageName = packageName;
+        this.userId = userId;
+        this.slot = slot;
+        this.apkPath = apkPath;
+        this.dataDir = dataDir;
+        this.externalDir = externalDir;
+        this.libDir = libDir;
+        this.classLoader = classLoader;
+        this.resources = resources;
+        this.activities = activities;
+        this.applicationInfo = applicationInfo;
+        this.context = context;
+        this.proxyActivityClassName = VirtualComponentCatalog.INSTANCE.activityClassName(slot);
+    }
+
+    /** The runtime of this process, or {@code null} before bootstrap. */
+    public static GuestRuntime get() {
+        return sInstance;
+    }
+
+    public static boolean isBootstrapped() {
+        GuestRuntime runtime = sInstance;
+        return runtime != null && runtime.ready;
+    }
+
+    /**
+     * Boots the runtime for the package described by {@code payload}.
+     *
+     * @return the runtime, or {@code null} when the payload is unusable or bootstrapping failed;
+     *         the caller reports the failure instead of starting an unisolated process
+     */
+    public static GuestRuntime bootstrap(Context hostContext, Intent payload) {
+        if (payload == null) {
+            Log.w(TAG, "bootstrap without a payload");
+            return null;
+        }
+        String packageName = payload.getStringExtra(GuestProcessContract.EXTRA_PACKAGE_NAME);
+        String apkPath = payload.getStringExtra(GuestProcessContract.EXTRA_APK_PATH);
+        int userId = payload.getIntExtra(GuestProcessContract.EXTRA_USER_ID, 0);
+        int slot = payload.getIntExtra(GuestProcessContract.EXTRA_SLOT_INDEX, -1);
+
+        if (packageName == null || apkPath == null || slot < 0) {
+            Log.w(TAG, "bootstrap payload is incomplete");
+            return null;
+        }
+        if (!new File(apkPath).isFile()) {
+            Log.w(TAG, "virtual APK is missing: " + apkPath);
+            return null;
+        }
+
+        try {
+            File dataDir = new File(new File(hostContext.getFilesDir(), "virtual"), userId + "/" + packageName);
+            File filesDir = new File(dataDir, "data");
+            File libDir = new File(dataDir, "lib");
+            File externalDir = new File(dataDir, "external");
+            filesDir.mkdirs();
+            libDir.mkdirs();
+            externalDir.mkdirs();
+
+            applyNativeIsolation(hostContext, packageName, apkPath, filesDir, libDir, externalDir);
+
+            ClassLoader classLoader = new PathClassLoader(apkPath,
+                    GuestRuntime.class.getClassLoader());
+            Resources resources = buildResources(hostContext, apkPath);
+
+            PackageInfo archive = hostContext.getPackageManager().getPackageArchiveInfo(
+                    apkPath, PackageManager.GET_ACTIVITIES | PackageManager.GET_META_DATA);
+            if (archive == null || archive.applicationInfo == null) {
+                Log.w(TAG, "cannot parse the virtual APK: " + apkPath);
+                return null;
+            }
+
+            ApplicationInfo applicationInfo = archive.applicationInfo;
+            applicationInfo.sourceDir = apkPath;
+            applicationInfo.publicSourceDir = apkPath;
+            applicationInfo.dataDir = filesDir.getAbsolutePath();
+            applicationInfo.nativeLibraryDir = libDir.getAbsolutePath();
+            applicationInfo.className = applicationInfo.className != null
+                    ? applicationInfo.className
+                    : Application.class.getName();
+
+            Map<String, ActivityInfo> activities = new HashMap<>();
+            if (archive.activities != null) {
+                for (ActivityInfo info : archive.activities) {
+                    info.applicationInfo = applicationInfo;
+                    activities.put(info.name, info);
+                }
+            }
+
+            GuestContext guestContext = new GuestContext(hostContext, resources, packageName,
+                    applicationInfo, classLoader, filesDir, externalDir);
+
+            GuestRuntime runtime = new GuestRuntime(packageName, userId, slot, apkPath, filesDir,
+                    externalDir, libDir, classLoader, resources, Collections.unmodifiableMap(activities),
+                    applicationInfo, guestContext);
+
+            GuestEnvironment.Holder.set(runtime);
+            // Published before hooks install: AppOpsHook resolves the guest context through
+            // GuestRuntime.get(), so assigning the singleton afterwards would make it a no-op.
+            sInstance = runtime;
+            runtime.installHooks();
+            runtime.createApplication(guestContext);
+            runtime.ready = true;
+
+            Log.i(TAG, "guest ready: " + packageName + " (slot " + slot + ", "
+                    + activities.size() + " activities)");
+            return runtime;
+        } catch (Throwable error) {
+            Log.e(TAG, "bootstrap failed for " + packageName, error);
+            GuestEnvironment.Holder.clear();
+            return null;
+        }
+    }
+
+    /**
+     * Pushes storage rules and installs the native hooks.
+     *
+     * <p>The rules make the guest-visible paths resolve into this package's private directory,
+     * which is what actually separates two virtual apps from each other and from the host.
+     */
+    private static void applyNativeIsolation(Context hostContext,
+                                             String packageName,
+                                             String apkPath,
+                                             File filesDir,
+                                             File libDir,
+                                             File externalDir) {
+        int hiddenApi = NativeCore.prepareHiddenApi();
+        if (hiddenApi != NativeCore.HIDDEN_API_OK) {
+            Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)");
+        }
+
+        File procDir = new File(filesDir, "proc");
+        procDir.mkdirs();
+        File maps = new File(procDir, "maps");
+        File cmdline = new File(procDir, "cmdline");
+        writeSanitisedMaps(maps, hostContext.getPackageName());
+        writeCmdline(cmdline, packageName);
+
+        String dataRoot = filesDir.getAbsolutePath();
+        String apkRoot = new File(apkPath).getParent();
+        String externalRoot = externalDir.getAbsolutePath();
+
+        NativeCore.addIoRule("/data/data/" + packageName, dataRoot);
+        NativeCore.addIoRule("/data/user/0/" + packageName, dataRoot);
+        NativeCore.addIoRule("/data/user_de/0/" + packageName, dataRoot);
+        if (apkRoot != null) {
+            NativeCore.addIoRule("/data/app/" + packageName, apkRoot);
+        }
+        NativeCore.addIoRule("/storage/emulated/0/Android/data/" + packageName, externalRoot);
+        NativeCore.addIoRule("/storage/emulated/0/Android/obb/" + packageName, externalRoot);
+        NativeCore.addIoRule("/sdcard/Android/data/" + packageName, externalRoot);
+
+        // The host's own directories must never be rewritten, or the engine would isolate itself.
+        NativeCore.addIoWhitelist(hostContext.getFilesDir().getAbsolutePath());
+        NativeCore.addIoWhitelist(hostContext.getCacheDir().getAbsolutePath());
+        NativeCore.addIoWhitelist(hostContext.getPackageCodePath());
+        NativeCore.addIoWhitelist(dataRoot + "/proc");
+
+        NativeCore.setProcRedirects(maps.getAbsolutePath(), cmdline.getAbsolutePath());
+
+        int ioHooks = NativeCore.installIoHooks();
+        if (ioHooks == 0) {
+            Log.w(TAG, "storage isolation unavailable: libc hooks could not be installed");
+        }
+        NativeCore.installNativeLoadHook(libDir.getAbsolutePath());
+    }
+
+    /** Writes a copy of {@code /proc/self/maps} without the host's own mappings. */
+    private static void writeSanitisedMaps(File target, String hostPackage) {
+        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/self/maps"));
+             OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(target))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.contains(hostPackage) || line.contains("libreclone")) {
+                    continue;
+                }
+                writer.write(line);
+                writer.write('\n');
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "cannot sanitise /proc/self/maps", error);
+        }
+    }
+
+    private static void writeCmdline(File target, String packageName) {
+        try (OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(target))) {
+            writer.write(packageName);
+            writer.write('\u0000');
+        } catch (Throwable error) {
+            Log.w(TAG, "cannot write the cmdline redirect", error);
+        }
+    }
+
+    private static Resources buildResources(Context hostContext, String apkPath) throws Exception {
+        AssetManager assets = AssetManager.class.getDeclaredConstructor().newInstance();
+        Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
+        addAssetPath.setAccessible(true);
+        Object added = addAssetPath.invoke(assets, apkPath);
+        if (added instanceof Integer && (Integer) added == 0) {
+            throw new IllegalStateException("AssetManager rejected " + apkPath);
+        }
+        Resources hostResources = hostContext.getResources();
+        return new Resources(assets, hostResources.getDisplayMetrics(),
+                hostResources.getConfiguration());
+    }
+
+    private void installHooks() {
+        HookManager manager = HookManager.get();
+        InstrumentationHook instrumentationHook = new InstrumentationHook();
+        HandlerCallbackHook handlerHook = new HandlerCallbackHook();
+        manager.add(new ContextHook());
+        manager.add(instrumentationHook);
+        manager.add(handlerHook);
+        // Permission hooks come last: they need the guest context (for app-ops) and they answer
+        // from decisions the host has already recorded.
+        manager.add(new PackageManagerHook());
+        manager.add(new ActivityManagerHook());
+        manager.add(new AppOpsHook());
+        manager.installAll(Build.VERSION.SDK_INT);
+        Log.i(TAG, "hooks active: " + manager.installedCount()
+                + ", unavailable: " + manager.failedCount());
+
+        // ActivityThread is the one place where reflection is routinely refused, and losing it
+        // means the guest activity never replaces the proxy. Retry those two hooks natively.
+        if (!handlerHook.isInstalled() || !instrumentationHook.isInstalled()) {
+            boolean installed = NativeActivityThreadFallback.install(
+                    handlerHook.isInstalled(),
+                    instrumentationHook.isInstalled(),
+                    instrumentationHook.guestInstrumentation());
+            Log.i(TAG, "activity-thread fallback: " + (installed ? "active (mask "
+                    + NativeActivityThreadFallback.installMask() + ")" : "unavailable"));
+        }
+    }
+
+    private void createApplication(GuestContext guestContext) {
+        try {
+            Class<?> applicationClass = Class.forName(applicationInfo.className, true, classLoader);
+            application = (Application) applicationClass.getDeclaredConstructor().newInstance();
+
+            Method attachBaseContext = android.content.ContextWrapper.class
+                    .getDeclaredMethod("attachBaseContext", Context.class);
+            attachBaseContext.setAccessible(true);
+            attachBaseContext.invoke(application, guestContext);
+
+            application.onCreate();
+            Log.i(TAG, "guest Application created: " + applicationInfo.className);
+        } catch (Throwable error) {
+            // A guest Application that cannot be created must not prevent the activity from
+            // starting; the app may simply not need one.
+            Log.w(TAG, "guest Application could not be created", error);
+        }
+    }
+
+    @Override
+    public boolean isReady() {
+        return ready;
+    }
+
+    @Override
+    public String packageName() {
+        return packageName;
+    }
+
+    @Override
+    public ClassLoader classLoader() {
+        return classLoader;
+    }
+
+    @Override
+    public Resources resources() {
+        return resources;
+    }
+
+    @Override
+    public ActivityInfo activityInfoFor(String className) {
+        return className != null ? activities.get(className) : null;
+    }
+
+    @Override
+    public int themeResource() {
+        return applicationInfo != null ? applicationInfo.theme : 0;
+    }
+
+    @Override
+    public String proxyActivityClassName() {
+        return proxyActivityClassName;
+    }
+
+    @Override
+    public boolean isProxyComponent(android.content.ComponentName component) {
+        return component != null && proxyActivityClassName.equals(component.getClassName());
+    }
+
+    public int slot() {
+        return slot;
+    }
+
+    public int userId() {
+        return userId;
+    }
+
+    public String apkPath() {
+        return apkPath;
+    }
+
+    public File dataDir() {
+        return dataDir;
+    }
+
+    public File libDir() {
+        return libDir;
+    }
+
+    public Application application() {
+        return application;
+    }
+
+    public GuestContext context() {
+        return context;
+    }
+
+    /** Human-readable state for logs and the engine-status screen. */
+    public String describe() {
+        return packageName + " [slot " + slot + "] hiddenApi=" + HiddenApi.status()
+                + " ioRules=" + NativeCore.ioRuleCount()
+                + " ioHooks=" + NativeCore.ioHookCount()
+                + " nativeLoad=" + NativeCore.isNativeLoadHooked();
+    }
+}

@@ -6,5 +6,11 @@
         <item name="colorAccent">@color/accent</item>
         <item name="android:windowBackground">@color/background</item>
         <item name="android:fontFamily">sans</item>
+        <!-- MaterialSwitch falls back to ?attr/materialSwitchStyle. Without this item the
+             widget resolves no style under this Material2 theme and crashes while measuring
+             (null textOn/textOff + showText=true). Kept in sync with the layout's explicit
+             style attribute. -->
+        <item name="materialSwitchStyle">@style/Widget.ReClone.CompoundButton.MaterialSwitch</item>
+        <item name="switchStyle">@style/Widget.ReClone.CompoundButton.MaterialSwitch</item>
     </style>
 </resources>

@@ -24,3 +24,4 @@ rootProject.name = "ReClone"
 
 include ':app'
 include ':reclone'
+include ':virtual-components'

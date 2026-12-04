@@ -1,9 +1,9 @@
 package io.reclone.engine
 
 import android.content.Context
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.net.Uri
-import androidx.core.content.pm.PackageInfoCompat
+import android.util.Log
 import io.reclone.engine.api.Capability
 import io.reclone.engine.api.EngineConfiguration
 import io.reclone.engine.api.EngineInfo
@@ -11,26 +11,42 @@ import io.reclone.engine.api.EngineState
 import io.reclone.engine.api.InstallResult
 import io.reclone.engine.api.InstallSource
 import io.reclone.engine.api.LaunchResult
+import io.reclone.engine.api.LaunchStage
 import io.reclone.engine.api.VirtualAppInfo
 import io.reclone.engine.api.VirtualAppStatus
 import io.reclone.engine.api.VirtualEngine
 import io.reclone.engine.api.VirtualEngineCallback
+import io.reclone.engine.api.VirtualPermission
 import io.reclone.engine.compat.AndroidCompat
 import io.reclone.engine.compat.CompatPolicy
 import io.reclone.engine.compat.DefaultCompatPolicy
+import io.reclone.engine.hook.HookManager
+import io.reclone.engine.install.VirtualPackageInstaller
 import io.reclone.engine.ipc.BinderEngineTransport
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestObserver
 import io.reclone.engine.ipc.GuestProcessInfo
+import io.reclone.engine.launch.LaunchCoordinator
+import io.reclone.engine.launch.LaunchException
+import io.reclone.engine.launch.LaunchSessionRegistry
+import io.reclone.engine.permission.PermissionManager
+import io.reclone.engine.permission.PermissionStore
+import io.reclone.engine.permission.permissionStore
 import io.reclone.engine.process.BinderProcessAllocator
 import io.reclone.engine.process.InMemoryProcessAllocator
 import io.reclone.engine.process.ProcessAllocator
+import io.reclone.engine.runtime.EngineHostBridge
+import io.reclone.engine.runtime.GuestPermissionCoordinator
+import io.reclone.engine.ui.LaunchActivity
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Implementation of [VirtualEngine] backed by a Binder registry and real guest
- * processes. Framework hooking and native isolation remain out of scope, but
- * process creation, IPC and lifecycle are real.
+ * Implementation of [VirtualEngine] backed by real guest processes.
+ *
+ * Responsibilities are split: [VirtualPackageInstaller] owns the on-disk APK copies,
+ * [LaunchCoordinator] owns the launch lifecycle, [LaunchSessionRegistry] owns session identity,
+ * [PermissionManager] owns permission decisions, and this class is the facade plus persistence.
+ * The facade is the only type the application layer sees.
  */
 class ReCloneEngine(
     private val compatPolicy: CompatPolicy = DefaultCompatPolicy(),
@@ -41,18 +57,22 @@ class ReCloneEngine(
     private val lock = Any()
     private val apps = LinkedHashMap<String, VirtualAppInfo>()
     private val callbacks = CopyOnWriteArrayList<VirtualEngineCallback>()
+    private val sessions = LaunchSessionRegistry()
 
     private var activeAllocator: ProcessAllocator = InMemoryProcessAllocator()
+    private var installer: VirtualPackageInstaller? = null
+    private var permissionManager: PermissionManager? = null
+    private var permissionStore: PermissionStore? = null
+    private var coordinator: LaunchCoordinator? = null
+    private var permissionCoordinator: GuestPermissionCoordinator? = null
 
     private val guestObserver = object : GuestObserver {
         override fun onGuestAttached(info: GuestProcessInfo) {
-            setStatus(info.packageName, info.userId, VirtualAppStatus.RUNNING)
+            coordinator?.onGuestAttached(info)
         }
 
         override fun onGuestDetached(slotId: Int) {
-            activeAllocator.allocated()
-                .firstOrNull { it.id == "slot-$slotId" }
-                ?.let { setStatus(it.packageName, it.userId, VirtualAppStatus.INSTALLED) }
+            coordinator?.onGuestDetached(slotId)
         }
     }
 
@@ -73,12 +93,39 @@ class ReCloneEngine(
             val ctx = context.applicationContext
             appContext = ctx
             if (!transport.start()) throw IllegalStateException("Engine transport unavailable")
+
             activeAllocator = processAllocator ?: BinderProcessAllocator(ctx, transport)
+            installer = VirtualPackageInstaller(ctx)
+            val store = permissionStore(ctx)
+            permissionStore = store
+            val permissions = PermissionManager(ctx, store)
+            permissionManager = permissions
+
+            val launchCoordinator = LaunchCoordinator(
+                context = ctx,
+                allocator = activeAllocator,
+                transport = transport,
+                sessions = sessions,
+                appLookup = ::find,
+                onSessionChanged = ::onSessionChanged
+            )
+            coordinator = launchCoordinator
+            permissionCoordinator = GuestPermissionCoordinator(ctx, permissions, transport, sessions)
+
+            EngineHostBridge.launches = launchCoordinator
+            EngineHostBridge.permissions = permissionCoordinator
+            EngineHostBridge.guestForSession = { sessionId ->
+                sessions.find(sessionId)?.let { session ->
+                    if (session.slot < 0) null else transport.guestForSlot(session.slot)
+                }
+            }
+
             transport.addObserver(guestObserver)
             loadApps()
             setState(EngineState.READY)
             true
         } catch (error: Throwable) {
+            Log.e(TAG, "engine initialization failed", error)
             setState(EngineState.FAILED)
             false
         }
@@ -98,7 +145,8 @@ class ReCloneEngine(
         currentSdk = AndroidCompat.sdkInt,
         processName = appContext?.packageName,
         state = currentState,
-        capabilities = compatPolicy.describe()
+        capabilities = compatPolicy.describe(),
+        hookStatus = HookManager.status()
     )
 
     override fun apps(userId: Int): List<VirtualAppInfo> = synchronized(lock) {
@@ -115,25 +163,33 @@ class ReCloneEngine(
         if (currentState != EngineState.READY) {
             return InstallResult(false, message = "ReClone engine is not ready")
         }
+        val packageInstaller = installer
+            ?: return InstallResult(false, message = "ReClone engine is not ready")
 
-        val candidate = when (source) {
-            is InstallSource.HostPackage -> resolveHostApp(context, source.packageName, userId)
-            is InstallSource.ApkUri -> resolveApkApp(context, source.uri, userId)
-        } ?: return InstallResult(false, message = "Could not read the selected application")
+        val outcome = packageInstaller.install(source, userId)
+        val prepared = outcome.app
+        if (!outcome.success || prepared == null) {
+            return InstallResult(false, outcome.app?.packageName, outcome.message)
+        }
 
-        val appKey = key(candidate.packageName, userId)
+        val appKey = key(prepared.packageName, userId)
         synchronized(lock) {
             if (apps.containsKey(appKey)) {
-                return InstallResult(false, candidate.packageName, "Already added to ReClone")
+                return InstallResult(false, prepared.packageName, "Already added to ReClone")
             }
-            apps[appKey] = candidate
+            apps[appKey] = prepared
             persistApps()
         }
+        // A fresh install starts with every declared permission undecided.
+        permissionManager?.reset(prepared.packageName, userId)
         callbacks.forEach { it.onAppsChanged() }
-        return InstallResult(true, candidate.packageName, "Added to ReClone")
+        return InstallResult(true, prepared.packageName, outcome.message)
     }
 
     override fun uninstall(packageName: String, userId: Int): Boolean {
+        coordinator?.stopApp(packageName, userId)
+        permissionManager?.reset(packageName, userId)
+        installer?.remove(packageName, userId)
         val removed = synchronized(lock) {
             val wasRemoved = apps.remove(key(packageName, userId)) != null
             if (wasRemoved) persistApps()
@@ -144,21 +200,92 @@ class ReCloneEngine(
     }
 
     override fun launch(packageName: String, userId: Int): LaunchResult {
-        if (find(packageName, userId) == null) {
-            return LaunchResult(false, "Application is not added to ReClone")
+        val app = find(packageName, userId)
+            ?: return LaunchResult(false, "Application is not added to ReClone")
+        val context = appContext
+            ?: return LaunchResult(false, "ReClone engine is not initialized")
+        if (!app.isPrepared) {
+            return LaunchResult(false, "This app is not fully prepared. Re-add it to ReClone.")
         }
-        val slot = activeAllocator.allocate(packageName, userId)
-            ?: return LaunchResult(false, "Could not start a virtual process")
-        setStatus(packageName, userId, VirtualAppStatus.RUNNING)
-        return LaunchResult(true, "Started in ${slot.processName.ifEmpty { slot.id }}")
+        return try {
+            // The launch screen owns the preparation so it is visible while the guest process
+            // boots; starting it here keeps the guest runtime out of the caller's thread.
+            context.startActivity(
+                Intent(context, LaunchActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    putExtra(LaunchActivity.EXTRA_PACKAGE_NAME, packageName)
+                    putExtra(LaunchActivity.EXTRA_USER_ID, userId)
+                    putExtra(LaunchActivity.EXTRA_LABEL, app.label)
+                }
+            )
+            LaunchResult(true, "Starting ${app.label}")
+        } catch (error: Throwable) {
+            Log.e(TAG, "could not open the launch screen", error)
+            LaunchResult(false, "Could not open the launch screen")
+        }
+    }
+
+    override fun prepareLaunch(packageName: String, userId: Int): LaunchResult {
+        val launchCoordinator = coordinator
+            ?: return LaunchResult(false, "ReClone engine is not initialized")
+        if (currentState != EngineState.READY) {
+            return LaunchResult(false, "ReClone engine is not ready")
+        }
+        return try {
+            val session = launchCoordinator.prepare(packageName, userId)
+            LaunchResult(true, session.message, session.sessionId)
+        } catch (error: LaunchException) {
+            LaunchResult(false, error.message.orEmpty())
+        } catch (error: Throwable) {
+            Log.e(TAG, "launch preparation failed", error)
+            LaunchResult(false, "The virtual app could not be started")
+        }
+    }
+
+    override fun cancelLaunch(sessionId: Int): Boolean = coordinator?.cancel(sessionId) ?: false
+
+    override fun activeSessions(): List<io.reclone.engine.api.LaunchSessionInfo> {
+        val launchCoordinator = coordinator ?: return emptyList()
+        launchCoordinator.sweep()
+        return launchCoordinator.activeSessions()
+    }
+
+    override fun processes(): List<io.reclone.engine.api.RunningProcessInfo> =
+        coordinator?.processes() ?: emptyList()
+
+    override fun permissions(packageName: String, userId: Int): List<VirtualPermission> {
+        val app = find(packageName, userId) ?: return emptyList()
+        return permissionManager?.describe(app) ?: app.requestedPermissions.map {
+            VirtualPermission(it, io.reclone.engine.api.PermissionState.ASK)
+        }
+    }
+
+    override fun updatePermission(
+        packageName: String,
+        permission: String,
+        granted: Boolean,
+        userId: Int
+    ): Boolean {
+        val app = find(packageName, userId) ?: return false
+        if (permission !in app.requestedPermissions) return false
+        val manager = permissionManager ?: return false
+        // A permission the host does not hold cannot be delegated to a virtual app.
+        if (granted && !manager.hostHolds(permission)) return false
+        permissionStore?.set(
+            packageName,
+            userId,
+            permission,
+            if (granted) {
+                io.reclone.engine.api.PermissionState.GRANTED
+            } else {
+                io.reclone.engine.api.PermissionState.DENIED
+            }
+        )
+        return true
     }
 
     override fun stop(packageName: String, userId: Int): Boolean {
-        val slots = activeAllocator.allocated().filter {
-            it.packageName == packageName && it.userId == userId
-        }
-        val stopped = slots.isNotEmpty()
-        slots.forEach { activeAllocator.release(it.id) }
+        val stopped = coordinator?.stopApp(packageName, userId) ?: false
         if (stopped) {
             setStatus(packageName, userId, VirtualAppStatus.INSTALLED)
         }
@@ -167,14 +294,18 @@ class ReCloneEngine(
 
     override fun clearData(packageName: String, userId: Int): Boolean {
         val app = find(packageName, userId) ?: return false
+        coordinator?.stopApp(packageName, userId)
+        permissionManager?.reset(packageName, userId)
+        val cleared = installer?.clearData(packageName, userId) ?: false
+        if (!cleared) return false
         setStatus(packageName, userId, VirtualAppStatus.INSTALLED)
         callbacks.forEach { it.onAppStateChanged(app.packageName, VirtualAppStatus.INSTALLED) }
         return true
     }
 
-    override fun runningProcesses(): List<String> = activeAllocator.allocated().map {
-        val process = if (it.processName.isEmpty()) "" else ", ${it.processName}"
-        "${it.packageName} (user ${it.userId}, ${it.id}$process)"
+    override fun runningProcesses(): List<String> = processes().map { process ->
+        val pid = if (process.pid > 0) ", pid ${process.pid}" else ""
+        "${process.packageName} (user ${process.userId}, ${process.processName}$pid)"
     }
 
     override fun addCallback(callback: VirtualEngineCallback) {
@@ -185,63 +316,29 @@ class ReCloneEngine(
         callbacks.remove(callback)
     }
 
-    private fun resolveHostApp(
-        context: Context,
-        packageName: String,
-        userId: Int
-    ): VirtualAppInfo? {
-        val pm = context.packageManager
-        val appInfo = try {
-            pm.getApplicationInfo(packageName, 0)
-        } catch (error: PackageManager.NameNotFoundException) {
-            return null
+    private fun onSessionChanged(session: io.reclone.engine.api.LaunchSessionInfo) {
+        val status = when (session.stage) {
+            LaunchStage.RUNNING -> VirtualAppStatus.RUNNING
+            LaunchStage.FAILED -> VirtualAppStatus.ERROR
+            LaunchStage.CANCELLED -> VirtualAppStatus.INSTALLED
+            else -> VirtualAppStatus.INSTALLED
         }
-        val packageInfo = try {
-            pm.getPackageInfo(packageName, 0)
-        } catch (error: PackageManager.NameNotFoundException) {
-            return null
+        if (session.stage == LaunchStage.RUNNING || session.stage == LaunchStage.FAILED) {
+            setStatus(session.packageName, session.userId, status)
         }
-        return VirtualAppInfo(
-            packageName = appInfo.packageName,
-            label = runCatching { appInfo.loadLabel(pm).toString() }
-                .getOrDefault(appInfo.packageName),
-            versionName = packageInfo.versionName.orEmpty(),
-            versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
-            sourcePath = appInfo.sourceDir.orEmpty(),
-            userId = userId
-        )
-    }
-
-    private fun resolveApkApp(context: Context, uriString: String, userId: Int): VirtualAppInfo? {
-        val uri = Uri.parse(uriString)
-        val path = uri.path ?: return null
-        val pm = context.packageManager
-        val packageInfo = pm.getPackageArchiveInfo(path, 0) ?: return null
-        val appInfo = packageInfo.applicationInfo ?: return null
-        appInfo.sourceDir = path
-        appInfo.publicSourceDir = path
-        return VirtualAppInfo(
-            packageName = packageInfo.packageName,
-            label = runCatching { appInfo.loadLabel(pm).toString() }
-                .getOrDefault(packageInfo.packageName),
-            versionName = packageInfo.versionName.orEmpty(),
-            versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
-            sourcePath = path,
-            userId = userId
-        )
+        callbacks.forEach { it.onLaunchSessionChanged(session) }
     }
 
     private fun setStatus(packageName: String, userId: Int, status: VirtualAppStatus) {
-        val updated = synchronized(lock) {
-            val appKey = key(packageName, userId)
-            val existing = apps[appKey] ?: return@synchronized null
-            val changed = existing.copy(status = status)
-            apps[appKey] = changed
+        val changed = synchronized(lock) {
+            val app = apps[key(packageName, userId)] ?: return
+            if (app.status == status) return
+            apps[key(packageName, userId)] = app.copy(status = status)
             persistApps()
-            changed
+            true
         }
-        if (updated != null) {
-            callbacks.forEach { it.onAppStateChanged(updated.packageName, updated.status) }
+        if (changed) {
+            callbacks.forEach { it.onAppStateChanged(packageName, status) }
         }
     }
 
@@ -250,9 +347,7 @@ class ReCloneEngine(
         callbacks.forEach { it.onEngineStateChanged(state) }
     }
 
-    private fun key(packageName: String, userId: Int): String = "$userId:$packageName"
-
-    /** Minimal persistence so the app list survives a process restart. */
+    /** Loads the persisted app list, tolerating records written by older builds. */
     private fun loadApps() {
         val stored = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             ?.getStringSet(APPS_KEY, emptySet()) ?: return
@@ -269,6 +364,7 @@ class ReCloneEngine(
     }
 
     private fun serialize(app: VirtualAppInfo): String = listOf(
+        RECORD_VERSION,
         app.packageName,
         app.label,
         app.versionName,
@@ -276,36 +372,69 @@ class ReCloneEngine(
         app.sourcePath,
         app.userId.toString(),
         app.installedAt.toString(),
-        app.status.name
+        app.status.name,
+        app.virtualApkPath,
+        app.mainActivity,
+        app.slot.toString(),
+        app.requestedPermissions.joinToString(PERMISSION_SEPARATOR)
     ).joinToString(FIELD_SEPARATOR) { Uri.encode(it) }
 
     private fun deserialize(raw: String): VirtualAppInfo? {
         val fields = raw.split(FIELD_SEPARATOR).map { Uri.decode(it) }
-        if (fields.size != 8) return null
         return try {
-            VirtualAppInfo(
-                packageName = fields[0],
-                label = fields[1],
-                versionName = fields[2],
-                versionCode = fields[3].toLong(),
-                sourcePath = fields[4],
-                userId = fields[5].toInt(),
-                installedAt = fields[6].toLong(),
-                status = runCatching { VirtualAppStatus.valueOf(fields[7]) }
-                    .getOrDefault(VirtualAppStatus.INSTALLED)
-            )
+            if (fields.firstOrNull() == RECORD_VERSION) {
+                if (fields.size < 13) return null
+                VirtualAppInfo(
+                    packageName = fields[1],
+                    label = fields[2],
+                    versionName = fields[3],
+                    versionCode = fields[4].toLong(),
+                    sourcePath = fields[5],
+                    userId = fields[6].toInt(),
+                    installedAt = fields[7].toLong(),
+                    status = runCatching { VirtualAppStatus.valueOf(fields[8]) }
+                        .getOrDefault(VirtualAppStatus.INSTALLED),
+                    virtualApkPath = fields[9],
+                    mainActivity = fields[10],
+                    slot = fields[11].toInt(),
+                    requestedPermissions = fields[12]
+                        .split(PERMISSION_SEPARATOR)
+                        .filter { it.isNotEmpty() }
+                )
+            } else {
+                // Legacy record (8 fields, no version prefix): keep the app, mark it unprepared
+                // so the UI offers a re-add instead of launching an app with no APK copy.
+                if (fields.size != LEGACY_FIELD_COUNT) return null
+                VirtualAppInfo(
+                    packageName = fields[0],
+                    label = fields[1],
+                    versionName = fields[2],
+                    versionCode = fields[3].toLong(),
+                    sourcePath = fields[4],
+                    userId = fields[5].toInt(),
+                    installedAt = fields[6].toLong(),
+                    status = runCatching { VirtualAppStatus.valueOf(fields[7]) }
+                        .getOrDefault(VirtualAppStatus.INSTALLED)
+                )
+            }
         } catch (error: NumberFormatException) {
             null
         }
     }
 
     companion object {
+        private const val TAG = "ReCloneEngine"
         private const val VERSION_NAME = "0.1.0"
         private const val MIN_SUPPORTED_SDK = 28
         private const val TARGET_SDK = 35
         private const val PREFS_NAME = "reclone_engine"
         private const val APPS_KEY = "virtual_apps"
         private const val FIELD_SEPARATOR = "|"
+        private const val PERMISSION_SEPARATOR = ","
+        private const val RECORD_VERSION = "v2"
+        private const val LEGACY_FIELD_COUNT = 8
+
+        private fun key(packageName: String, userId: Int) = "$userId/$packageName"
     }
 }
 

@@ -8,7 +8,14 @@ enum class VirtualAppStatus {
     ERROR
 }
 
-/** An app registered with the virtual environment. */
+/**
+ * An app registered with the virtual environment.
+ *
+ * [virtualApkPath] points at the engine-owned copy of the APK that guest processes load;
+ * [mainActivity] is the component the launcher starts inside the guest process.
+ * Permissions are mirrored from the engine's permission store so the UI can render them
+ * without knowing about the store.
+ */
 data class VirtualAppInfo(
     val packageName: String,
     val label: String,
@@ -17,8 +24,20 @@ data class VirtualAppInfo(
     val sourcePath: String,
     val userId: Int = 0,
     val installedAt: Long = System.currentTimeMillis(),
-    val status: VirtualAppStatus = VirtualAppStatus.INSTALLED
-)
+    val status: VirtualAppStatus = VirtualAppStatus.INSTALLED,
+    val virtualApkPath: String = "",
+    val mainActivity: String = "",
+    val requestedPermissions: List<String> = emptyList(),
+    val grantedPermissions: List<String> = emptyList(),
+    val slot: Int = NO_SLOT
+) {
+    /** True when the engine holds a usable APK copy for this app. */
+    val isPrepared: Boolean get() = virtualApkPath.isNotEmpty() && mainActivity.isNotEmpty()
+
+    companion object {
+        const val NO_SLOT = -1
+    }
+}
 
 /** Where a virtual app comes from. Both sources are resolved by the engine, never by the UI. */
 sealed class InstallSource {
@@ -35,10 +54,76 @@ data class InstallResult(
     val message: String = ""
 )
 
-data class LaunchResult(
-    val success: Boolean,
+/** Stages reported while a virtual app starts. Mirrors the launch screen's progress. */
+enum class LaunchStage {
+    /** Session reserved; validating the installed APK and runtime. */
+    PREPARING,
+
+    /** Guest process (`:guestN`) is being spawned. */
+    STARTING_PROCESS,
+
+    /** Guest process attached and its runtime (class loader, resources, hooks) is coming up. */
+    PREPARING_RUNTIME,
+
+    /** Proxy activity handed to the guest process; the guest activity is being created. */
+    STARTING_ACTIVITY,
+
+    /** Guest activity is on screen. */
+    RUNNING,
+
+    /** Launch failed; [LaunchSessionInfo.message] carries the reason. */
+    FAILED,
+
+    /** Launch was cancelled by the user or by an explicit stop. */
+    CANCELLED
+}
+
+data class LaunchSessionInfo(
+    val sessionId: Int,
+    val packageName: String,
+    val userId: Int,
+    val stage: LaunchStage,
+    val startedAt: Long = System.currentTimeMillis(),
+    val slot: Int = VirtualAppInfo.NO_SLOT,
+    val pid: Int = 0,
+    val processName: String = "",
     val message: String = ""
 )
+
+data class LaunchResult(
+    val success: Boolean,
+    val message: String = "",
+    val sessionId: Int = 0
+)
+
+/** A real guest process the engine is currently running. */
+data class RunningProcessInfo(
+    val packageName: String,
+    val userId: Int,
+    val slot: Int,
+    val pid: Int,
+    val processName: String,
+    val sessionId: Int
+)
+
+enum class PermissionState {
+    /** The host holds the permission and the guest may use it. */
+    GRANTED,
+
+    /** The user (or the platform) denied it; this denial must be honoured inside the guest. */
+    DENIED,
+
+    /** Not decided yet; the guest may ask and the platform dialog will be shown. */
+    ASK
+}
+
+/** A permission a virtual app declared in its manifest, plus its effective state. */
+data class VirtualPermission(
+    val name: String,
+    val state: PermissionState
+) {
+    val granted: Boolean get() = state == PermissionState.GRANTED
+}
 
 enum class EngineState {
     UNINITIALIZED,
@@ -54,6 +139,13 @@ data class Capability(
     val detail: String
 )
 
+/** Result of installing one framework hook in the guest runtime. */
+data class HookStatus(
+    val name: String,
+    val installed: Boolean,
+    val detail: String = ""
+)
+
 data class EngineInfo(
     val versionName: String,
     val minSupportedSdk: Int,
@@ -61,7 +153,8 @@ data class EngineInfo(
     val currentSdk: Int,
     val processName: String?,
     val state: EngineState,
-    val capabilities: List<Capability>
+    val capabilities: List<Capability>,
+    val hookStatus: List<HookStatus> = emptyList()
 )
 
 /** Settings that affect how the engine isolates apps. Changes may require an app restart. */

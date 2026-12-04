@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launch_preparing">Preparing virtual environment\u2026</string>
+    <string name="launch_starting">Starting app\u2026</string>
+    <string name="launch_retry">Retry</string>
+    <string name="launch_close">Close</string>
+    <string name="launch_icon_description">Application icon</string>
+    <string name="permission_title">Permission request</string>
+    <string name="permission_body">%1$s is requesting permissions</string>
+    <string name="permission_allow">Continue</string>
+    <string name="permission_deny">Deny</string>
+</resources>

@@ -34,6 +34,7 @@
                 android:padding="8dp">
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    style="@style/Widget.ReClone.CompoundButton.MaterialSwitch"
                     android:id="@+id/switchIsolation"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -42,6 +43,7 @@
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    style="@style/Widget.ReClone.CompoundButton.MaterialSwitch"
                     android:id="@+id/switchHideRoot"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -50,6 +52,7 @@
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    style="@style/Widget.ReClone.CompoundButton.MaterialSwitch"
                     android:id="@+id/switchDaemon"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -58,6 +61,7 @@
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    style="@style/Widget.ReClone.CompoundButton.MaterialSwitch"
                     android:id="@+id/switchVpn"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -66,6 +70,7 @@
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    style="@style/Widget.ReClone.CompoundButton.MaterialSwitch"
                     android:id="@+id/switchScreenshots"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

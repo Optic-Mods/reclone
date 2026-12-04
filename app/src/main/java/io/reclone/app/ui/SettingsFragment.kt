@@ -7,6 +7,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import io.reclone.app.R
 import io.reclone.app.databinding.FragmentSettingsBinding
+import io.reclone.app.ui.widget.SwitchCompatGuard
 import io.reclone.engine.api.EngineConfiguration
 
 /** Isolation options exposed by the engine; no engine internals here. */
@@ -20,13 +21,17 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         _binding = FragmentSettingsBinding.bind(view)
-        listOf(
+        val switches = listOf(
             binding.switchIsolation,
             binding.switchHideRoot,
             binding.switchDaemon,
             binding.switchVpn,
             binding.switchScreenshots
-        ).forEach { it.setOnCheckedChangeListener(toggleListener) }
+        )
+        // The layout style already guarantees non-null on/off text; normalising here as well
+        // keeps code-created or re-themed switches from reaching SwitchCompat.makeLayout(null).
+        switches.forEach { SwitchCompatGuard.applyDefaults(it) }
+        switches.forEach { it.setOnCheckedChangeListener(toggleListener) }
 
         viewModel.configuration.observe(viewLifecycleOwner) { config -> render(config) }
     }
