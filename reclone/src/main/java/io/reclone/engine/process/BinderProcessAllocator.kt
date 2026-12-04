@@ -6,6 +6,7 @@ import io.reclone.engine.ipc.EngineBinderRegistry
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestObserver
 import io.reclone.engine.ipc.GuestProcessInfo
+import io.reclone.engine.runtime.GuestProcessService
 import io.reclone.engine.runtime.GuestProcessSlot0
 import io.reclone.engine.runtime.GuestProcessSlot1
 import io.reclone.engine.runtime.GuestProcessSlot2

@@ -8,13 +8,14 @@ class GuestProcessInfoTest {
 
     @Test
     fun parcelableCarriesIdentityAcrossItsFields() {
+        // Java parcelable: positional args, named ones do not compile.
         val info = GuestProcessInfo(
-            slotId = 7,
-            packageName = "com.example.app",
-            userId = 2,
-            pid = 1234,
-            processName = ":guest3",
-            token = "token-7"
+            7,
+            "com.example.app",
+            2,
+            1234,
+            ":guest3",
+            "token-7"
         )
 
         assertEquals(7, info.slotId)

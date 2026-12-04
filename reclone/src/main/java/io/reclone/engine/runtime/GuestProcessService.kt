@@ -42,13 +42,14 @@ open class GuestProcessService : Service() {
         val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
         if (slotId <= 0) return START_NOT_STICKY
 
+        // GuestProcessInfo is a Java parcelable: positional args only.
         processInfo = GuestProcessInfo(
-            slotId = slotId,
-            packageName = packageName,
-            userId = intent.getIntExtra(EXTRA_USER_ID, 0),
-            pid = Process.myPid(),
-            processName = intent.getStringExtra(EXTRA_PROCESS_NAME).orEmpty(),
-            token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
+            slotId,
+            packageName,
+            intent.getIntExtra(EXTRA_USER_ID, 0),
+            Process.myPid(),
+            intent.getStringExtra(EXTRA_PROCESS_NAME).orEmpty(),
+            intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         )
         if (!VirtualFramework.initialize(this, processInfo, guestBinder, callback)) {
             stopSelf()

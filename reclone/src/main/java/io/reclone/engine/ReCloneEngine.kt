@@ -280,7 +280,7 @@ class ReCloneEngine(
     ).joinToString(FIELD_SEPARATOR) { Uri.encode(it) }
 
     private fun deserialize(raw: String): VirtualAppInfo? {
-        val fields = raw.split(FIELD_SEPARATOR).map(::Uri.decode)
+        val fields = raw.split(FIELD_SEPARATOR).map { Uri.decode(it) }
         if (fields.size != 8) return null
         return try {
             VirtualAppInfo(
