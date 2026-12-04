@@ -25,12 +25,14 @@
             android:name=".ui.AddAppActivity"
             android:exported="false"
             android:label="@string/add_apps_title"
-            android:theme="@style/Theme.ReClone" />
+            android:theme="@style/Theme.ReClone"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.ReClone">
+            android:theme="@style/Theme.ReClone.Starting"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -163,7 +163,7 @@ class VirtualPackageInstaller(private val context: Context) {
         // missing library itself instead of being rejected at install time.
         if (abi is AbiSupport.AbiVerdict.Supported) {
             val extracted = extractNativeLibraries(layout, abi.abi)
-            Log.i(TAG, "extracted $extracted native libraries for $abi.abi")
+            Log.i(TAG, "extracted $extracted native libraries for ${abi.abi}")
         }
 
         val app = VirtualAppInfo(

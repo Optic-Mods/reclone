@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Dark counterparts of values/colors.xml. Only the colours the window and the splash
+        screen resolve are overridden; Compose picks its own dark scheme in ui/theme/Theme.kt.
+    -->
+    <color name="primary">#BAC3FF</color>
+    <color name="primary_dark">#0D0E13</color>
+    <color name="accent">#BAC3FF</color>
+    <color name="background">#121318</color>
+    <color name="text_primary">#E4E1E9</color>
+    <color name="text_secondary">#C7C5D0</color>
+    <color name="nav_item_color">#BAC3FF</color>
+
+    <color name="splash_background">#121318</color>
+    <color name="splash_icon_background">#2F3C8F</color>
+</resources>

@@ -3,35 +3,56 @@ package io.reclone.app.ui
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
 import io.reclone.app.data.AppRepository
 import io.reclone.engine.ReClone
 import io.reclone.engine.api.EngineConfiguration
 import io.reclone.engine.api.EngineInfo
 import io.reclone.engine.api.VirtualAppInfo
 import io.reclone.engine.api.VirtualEngineCallback
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
-/** Shared UI state. All engine access goes through AppRepository. */
+/**
+ * Everything the screens render, in one immutable snapshot.
+ *
+ * [loaded] separates "no apps installed" from "the engine has not answered yet", so the Apps
+ * screen can show a progress indicator instead of the empty state on first frame.
+ */
+data class UiState(
+    val apps: List<VirtualAppInfo> = emptyList(),
+    val info: EngineInfo? = null,
+    val configuration: EngineConfiguration = EngineConfiguration(),
+    val loaded: Boolean = false
+)
+
+/**
+ * Shared UI state. All engine access goes through [AppRepository]; this class never touches
+ * engine internals, which keeps the `:app` module on the documented `VirtualEngine` boundary.
+ *
+ * State is a [StateFlow] because the UI is Compose: it is the same single source of truth the
+ * fragments used, without the LiveData lifecycle hand-off. One-shot user feedback (the old
+ * `Toast` messages) is a [SharedFlow] consumed by the snackbar host.
+ */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AppRepository(ReClone.engine())
 
-    private val _apps = MutableLiveData<List<VirtualAppInfo>>(emptyList())
-    val apps: LiveData<List<VirtualAppInfo>> = _apps
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private val _info = MutableLiveData<EngineInfo>()
-    val info: LiveData<EngineInfo> = _info
-
-    private val _configuration = MutableLiveData<EngineConfiguration>()
-    val configuration: LiveData<EngineConfiguration> = _configuration
-
-    private val _message = MutableLiveData<String>()
-    val message: LiveData<String> = _message
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private val callback = object : VirtualEngineCallback {
+        // Called from whichever thread the engine changes state on; StateFlow.update is safe.
         override fun onAppsChanged() = refresh()
+
         override fun onConfigurationChanged(configuration: EngineConfiguration) {
-            _configuration.postValue(configuration)
+            _state.update { it.copy(configuration = configuration) }
         }
     }
 
@@ -46,59 +67,70 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() {
-        _apps.postValue(repository.apps())
-        _info.postValue(repository.info())
-        _configuration.postValue(repository.configuration())
+        val apps = repository.apps()
+        val info = repository.info()
+        val configuration = repository.configuration()
+        _state.update {
+            it.copy(apps = apps, info = info, configuration = configuration, loaded = true)
+        }
     }
 
     fun addHostApp(packageName: String) {
         val result = repository.installHostApp(packageName)
-        _message.postValue(result.message.ifBlank {
-            if (result.success) "Added to ReClone" else "Could not add app"
-        })
+        _messages.tryEmit(
+            result.message.ifBlank { if (result.success) "Added to ReClone" else "Could not add app" }
+        )
         refresh()
     }
 
     fun addApk(uri: Uri) {
         val result = repository.installApk(uri)
-        _message.postValue(result.message.ifBlank {
-            if (result.success) "Added to ReClone" else "Could not install APK"
-        })
+        _messages.tryEmit(
+            result.message.ifBlank {
+                if (result.success) "Added to ReClone" else "Could not install APK"
+            }
+        )
         refresh()
     }
 
     fun remove(packageName: String) {
         val removed = repository.uninstall(packageName)
-        _message.postValue(if (removed) "Removed from ReClone" else "Could not remove app")
+        _messages.tryEmit(if (removed) "Removed from ReClone" else "Could not remove app")
         refresh()
     }
 
     fun launch(packageName: String) {
         val result = repository.launch(packageName)
-        _message.postValue(result.message.ifBlank {
-            if (result.success) "Launched" else "Launch failed"
-        })
+        _messages.tryEmit(
+            result.message.ifBlank { if (result.success) "Launched" else "Launch failed" }
+        )
         refresh()
     }
 
     fun stop(packageName: String) {
-        _message.postValue(
+        _messages.tryEmit(
             if (repository.stop(packageName)) "Stopped virtual app" else "App is not running"
         )
         refresh()
     }
 
     fun clearData(packageName: String) {
-        _message.postValue(
+        _messages.tryEmit(
             if (repository.clearData(packageName)) "App data cleared" else "Could not clear data"
         )
         refresh()
     }
 
+    /**
+     * The configuration is written once and re-read from the engine, so the UI always renders
+     * what the engine actually stored. Because the screens read that value and never keep a
+     * local copy of a switch, the old `applyingState` re-entrancy guard is no longer needed:
+     * a programmatic update cannot echo back as a user edit.
+     */
     fun updateConfiguration(configuration: EngineConfiguration) {
         repository.updateConfiguration(configuration)
-        _configuration.postValue(repository.configuration())
-        _message.postValue("Setting saved; restart ReClone to apply it")
+        _state.update { it.copy(configuration = repository.configuration()) }
+        _messages.tryEmit("Setting saved; restart ReClone to apply it")
     }
 
     /** Engine + guest-process log text for the Debug tab. */
@@ -114,6 +146,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (error: Throwable) {
             false
         }
-        _message.postValue(if (cleared) "Log cleared" else "Log could not be cleared")
+        _messages.tryEmit(if (cleared) "Log cleared" else "Log could not be cleared")
+    }
+
+    /** One-shot feedback for the snackbar host (copy/share results and similar). */
+    fun notify(message: String) {
+        _messages.tryEmit(message)
     }
 }

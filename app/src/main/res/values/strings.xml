@@ -5,12 +5,25 @@
     <string name="tab_engine">Engine</string>
     <string name="tab_debug">Debug</string>
     <string name="tab_settings">Settings</string>
+    <string name="add_app">Add app</string>
     <string name="add_apps_title">Add apps</string>
     <string name="search_apps">Search installed apps</string>
+    <string name="search_clones">Search cloned apps</string>
+    <string name="clear_search">Clear search</string>
     <string name="choose_apk">Choose APK</string>
+    <string name="refresh">Refresh</string>
+    <string name="cancel">Cancel</string>
+    <string name="details">Details</string>
+    <string name="app_actions">App actions</string>
+
     <string name="no_apps">No apps yet. Tap + to add one.</string>
+    <string name="no_apps_title">No cloned apps yet</string>
+    <string name="no_apps_body">Add an app from this device or an APK file and it will run isolated inside ReClone.</string>
+    <string name="no_results_title">Nothing matches</string>
+    <string name="no_results_body">No cloned app matches “%1$s”.</string>
     <string name="no_host_apps">No apps match your search</string>
     <string name="app_icon">App icon</string>
+
     <string name="launch">Launch</string>
     <string name="stop">Stop</string>
     <string name="clear_data">Clear data</string>
@@ -18,14 +31,42 @@
     <string name="app_details">App details</string>
     <string name="uninstall_title">Uninstall app</string>
     <string name="uninstall_message">Remove %1$s from ReClone? Its virtual data will be lost.</string>
+
+    <string name="status_installed">Installed</string>
+    <string name="status_running">Running</string>
+    <string name="status_installing">Installing</string>
+    <string name="status_error">Error</string>
+    <string name="application_section">Application</string>
+    <string name="engine_section">Engine</string>
+    <string name="version_field">Version</string>
+    <string name="version_value">%1$s (%2$d)</string>
+    <string name="source_field">Source</string>
+    <string name="slot_field">Engine slot</string>
+    <string name="permissions_field">Permissions</string>
+    <string name="permissions_value">%1$d of %2$d granted</string>
+    <string name="not_assigned">Not assigned</string>
+
     <string name="engine_status">Engine status</string>
     <string name="compatibility">Android compatibility</string>
+    <string name="capability_used">in use</string>
+    <string name="capability_unused">not in use</string>
+    <string name="loading">Loading…</string>
+
     <string name="isolation_settings">Isolation settings</string>
+    <string name="settings_isolation">Isolation</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_privacy">Privacy</string>
     <string name="isolated_processes">Isolated processes</string>
+    <string name="isolation_desc">Run each cloned app in its own guest process.</string>
     <string name="hide_root">Hide root access</string>
+    <string name="hide_root_desc">Hide root access from cloned apps.</string>
     <string name="daemon">Keep engine alive</string>
+    <string name="daemon_desc">Keep the engine process running in the background.</string>
     <string name="vpn_mode">Route traffic through VPN</string>
+    <string name="vpn_desc">Route cloned apps through a VPN interface.</string>
     <string name="allow_screenshots">Allow screenshots</string>
+    <string name="screenshots_desc">Allow screenshots of cloned apps.</string>
+    <string name="restart_banner">Changes apply after ReClone restarts.</string>
     <!-- On/off glyph text for switches. Hidden by showText=false in the switch style, but
          never null: a null CharSequence crashes SwitchCompat during measurement. -->
     <string name="switch_on">On</string>
@@ -36,6 +77,16 @@
     <string name="sdk_label">Android SDK: %1$d (minimum %2$d, target %3$d)</string>
     <string name="apps_label">Virtual apps: %1$d</string>
     <string name="process_label">Process: %1$s</string>
+    <string name="unknown">unknown</string>
+    <string name="engine_version_field">Engine version</string>
+    <string name="sdk_field">Android SDK</string>
+    <string name="process_field">Process</string>
+    <string name="apps_field">Virtual apps</string>
+    <string name="engine_state_ready">Ready</string>
+    <string name="engine_state_initializing">Starting</string>
+    <string name="engine_state_uninitialized">Not started</string>
+    <string name="engine_state_failed">Failed</string>
+    <string name="sdk_value">%1$d (min %2$d, target %3$d)</string>
 
     <!-- Debug tab: the host has no adb, so logs leave the device by copy or share. -->
     <string name="debug_copy">Copy</string>
@@ -47,4 +98,5 @@
     <string name="debug_copied">Log copied to the clipboard</string>
     <string name="debug_copy_failed">Could not copy the log</string>
     <string name="debug_share_subject">ReClone debug log</string>
+    <string name="apk_picker_unavailable">No app can open APK files</string>
 </resources>
