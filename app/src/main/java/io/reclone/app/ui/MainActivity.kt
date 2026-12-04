@@ -40,6 +40,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.nav_apps -> switchFragment(AppsFragment())
                 R.id.nav_engine -> switchFragment(EngineStatusFragment())
+                R.id.nav_debug -> switchFragment(DebugFragment())
                 R.id.nav_settings -> switchFragment(SettingsFragment())
             }
             true

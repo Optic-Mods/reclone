@@ -7,8 +7,8 @@ import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.util.Log;
 
+import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.hook.QuietReflector;
 
 /**

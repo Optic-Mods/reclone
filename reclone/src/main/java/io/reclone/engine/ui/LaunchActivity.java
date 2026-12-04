@@ -9,7 +9,6 @@ import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
@@ -20,6 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.reclone.engine.R;
+import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.launch.LaunchCoordinator;
 import io.reclone.engine.runtime.EngineHostBridge;
 import io.reclone.engine.virtual.VirtualComponentCatalog;

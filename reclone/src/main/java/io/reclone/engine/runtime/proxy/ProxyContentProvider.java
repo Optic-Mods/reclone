@@ -5,17 +5,21 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.util.Log;
 
+import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.runtime.guest.GuestRuntime;
 
 /**
  * Declared bootstrap provider, one per slot, living in {@code :guestN}.
  *
  * <p>The platform instantiates a process's providers before any activity, which makes this the
- * earliest point at which our code runs in the guest. It reports whether the runtime is up; the
- * launch payload itself travels on the service intent, so a guest can never be pointed at another
- * package's APK through a later call.
+ * earliest point at which our code runs in the guest. It starts the diagnostics log for this
+ * process — the only place that is guaranteed to run before the guest touches anything — and
+ * reports whether the runtime is up. The launch payload itself travels on the service intent, so a
+ * guest can never be pointed at another package's APK through a later call.
+ *
+ * <p>No uncaught-exception handler is installed here on purpose: the virtualized app may set its
+ * own, and replacing it would break that app's crash reporting.
  */
 public class ProxyContentProvider extends ContentProvider {
 
@@ -26,7 +30,14 @@ public class ProxyContentProvider extends ContentProvider {
 
     @Override
     public boolean onCreate() {
-        Log.i(TAG, "guest process provider created");
+        try {
+            if (getContext() != null) {
+                Log.install(getContext());
+            }
+            Log.i(TAG, "guest process provider created");
+        } catch (Throwable error) {
+            android.util.Log.w(TAG, "guest provider bootstrap failed", error);
+        }
         return true;
     }
 
@@ -34,9 +45,15 @@ public class ProxyContentProvider extends ContentProvider {
     public Bundle call(String method, String arg, Bundle extras) {
         if (METHOD_QUERY_BOOTSTRAP.equals(method)) {
             Bundle result = new Bundle();
-            GuestRuntime runtime = GuestRuntime.get();
-            result.putBoolean("bootstrapped", runtime != null && runtime.isReady());
-            result.putString("state", runtime != null ? runtime.describe() : "not bootstrapped");
+            try {
+                GuestRuntime runtime = GuestRuntime.get();
+                result.putBoolean("bootstrapped", runtime != null && runtime.isReady());
+                result.putString("state", runtime != null ? runtime.describe() : "not bootstrapped");
+            } catch (Throwable error) {
+                Log.e(TAG, "bootstrap query failed", error);
+                result.putBoolean("bootstrapped", false);
+                result.putString("state", "query failed: " + error);
+            }
             return result;
         }
         return super.call(method, arg, extras);

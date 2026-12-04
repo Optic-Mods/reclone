@@ -66,11 +66,11 @@ class VirtualPackageInstaller(private val context: Context) {
         val info = try {
             context.packageManager.getApplicationInfo(packageName, 0)
         } catch (error: PackageManager.NameNotFoundException) {
-            return InstallOutcome(false, packageName, "Application is not installed on this device")
+            return InstallOutcome(false, message = "Application is not installed on this device")
         }
         val apk = File(info.sourceDir.orEmpty())
         if (!apk.isFile) {
-            return InstallOutcome(false, packageName, "Application APK is not readable")
+            return InstallOutcome(false, message = "Application APK is not readable")
         }
         val launcher = launcherComponentForInstalledPackage(packageName)
         return copyIntoPlace(packageName, userId, apk, launcher)
@@ -114,16 +114,15 @@ class VirtualPackageInstaller(private val context: Context) {
         launcher: String
     ): InstallOutcome {
         if (!VirtualPackageLayout.isSafePackageName(packageName)) {
-            return InstallOutcome(false, packageName, "Invalid package name")
+            return InstallOutcome(false, message = "Invalid package name")
         }
         val metadata = readMetadata(sourceApk, packageName)
-            ?: return InstallOutcome(false, packageName, "APK could not be parsed")
+            ?: return InstallOutcome(false, message = "APK could not be parsed")
         val abi = AbiSupport.check(apkAbiDirectories(sourceApk), Build.SUPPORTED_ABIS.toList())
         if (abi is AbiSupport.AbiVerdict.Unsupported) {
             return InstallOutcome(
                 false,
-                packageName,
-                "APK has no native libraries for this device (${abi.apkAbis.joinToString()})"
+                message = "APK has no native libraries for this device (${abi.apkAbis.joinToString()})"
             )
         }
 
@@ -131,7 +130,7 @@ class VirtualPackageInstaller(private val context: Context) {
         layout.deleteRecursively()
         if (!layout.directories().all { it.isDirectory || it.mkdirs() }) {
             layout.deleteRecursively()
-            return InstallOutcome(false, packageName, "Could not create virtual storage")
+            return InstallOutcome(false, message = "Could not create virtual storage")
         }
         try {
             sourceApk.inputStream().use { input ->
@@ -139,17 +138,17 @@ class VirtualPackageInstaller(private val context: Context) {
             }
         } catch (error: Exception) {
             layout.deleteRecursively()
-            return InstallOutcome(false, packageName, "Could not copy APK: ${error.message}")
+            return InstallOutcome(false, message = "Could not copy APK: ${error.message}")
         }
         if (!layout.isInstalled()) {
             layout.deleteRecursively()
-            return InstallOutcome(false, packageName, "APK copy is empty")
+            return InstallOutcome(false, message = "APK copy is empty")
         }
         // Re-parse the copy: a truncated copy must not become a launchable app.
         val verified = readMetadata(layout.apkFile, packageName)
         if (verified == null || verified.packageName != packageName) {
             layout.deleteRecursively()
-            return InstallOutcome(false, packageName, "APK copy could not be verified")
+            return InstallOutcome(false, message = "APK copy could not be verified")
         }
 
         val app = VirtualAppInfo(

@@ -1,10 +1,10 @@
 package io.reclone.engine.launch
 
 import android.content.Context
-import android.util.Log
 import io.reclone.engine.api.LaunchSessionInfo
 import io.reclone.engine.api.LaunchStage
 import io.reclone.engine.api.VirtualAppInfo
+import io.reclone.engine.diagnostics.Log
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.process.ProcessAllocator

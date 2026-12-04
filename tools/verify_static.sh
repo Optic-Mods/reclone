@@ -371,6 +371,14 @@ PY
     else
         pass
     fi
+    # The engine must never install an uncaught-exception handler: guest processes run a
+    # virtualized app that may set its own, and replacing it would break that app's crash
+    # reporting. Errors are captured by try/catch and written to the diagnostics log instead.
+    if grep -rIn 'setDefaultUncaughtExceptionHandler' reclone/src 2>/dev/null | grep -q .; then
+        fail 'engine installs an uncaught-exception handler (forbidden in guest processes)'
+    else
+        pass
+    fi
 }
 
 # ------------------------------------------------------------ native core (JNI + CMake)

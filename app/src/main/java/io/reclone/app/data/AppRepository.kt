@@ -35,6 +35,11 @@ class AppRepository(private val engine: VirtualEngine) {
 
     fun info(): EngineInfo = engine.info()
 
+    /** Engine + guest-process log text for the Debug tab. */
+    fun diagnostics(maxLines: Int = 2000): String = engine.diagnostics(maxLines)
+
+    fun clearDiagnostics(): Boolean = engine.clearDiagnostics()
+
     fun configuration(): EngineConfiguration = engine.configuration()
 
     fun updateConfiguration(configuration: EngineConfiguration) =

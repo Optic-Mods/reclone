@@ -32,6 +32,7 @@ public class PermissionActivity extends Activity {
     public static final String EXTRA_PERMISSIONS = "io.reclone.engine.extra.PERM_LIST";
     public static final String EXTRA_SESSION_ID = "io.reclone.engine.extra.PERM_SESSION";
     public static final String EXTRA_REQUEST_ID = "io.reclone.engine.extra.PERM_REQUEST";
+    public static final String EXTRA_USER_ID = "io.reclone.engine.extra.PERM_USER";
 
     private static final int REQUEST_CODE = 0x5243;
 
@@ -39,6 +40,7 @@ public class PermissionActivity extends Activity {
     private String[] requested;
     private int sessionId;
     private int requestId;
+    private int userId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -49,6 +51,7 @@ public class PermissionActivity extends Activity {
         requested = intent.getStringArrayExtra(EXTRA_PERMISSIONS);
         sessionId = intent.getIntExtra(EXTRA_SESSION_ID, 0);
         requestId = intent.getIntExtra(EXTRA_REQUEST_ID, 0);
+        userId = intent.getIntExtra(EXTRA_USER_ID, 0);
 
         if (requested == null || requested.length == 0) {
             finishWithResult(new String[0], new int[0]);

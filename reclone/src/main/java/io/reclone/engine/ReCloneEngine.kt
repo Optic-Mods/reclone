@@ -3,7 +3,6 @@ package io.reclone.engine
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import io.reclone.engine.api.Capability
 import io.reclone.engine.api.EngineConfiguration
 import io.reclone.engine.api.EngineInfo
@@ -20,6 +19,7 @@ import io.reclone.engine.api.VirtualPermission
 import io.reclone.engine.compat.AndroidCompat
 import io.reclone.engine.compat.CompatPolicy
 import io.reclone.engine.compat.DefaultCompatPolicy
+import io.reclone.engine.diagnostics.Log
 import io.reclone.engine.hook.HookManager
 import io.reclone.engine.install.VirtualPackageInstaller
 import io.reclone.engine.ipc.BinderEngineTransport
@@ -84,6 +84,26 @@ class ReCloneEngine(
 
     override val state: EngineState
         get() = currentState
+
+    /**
+     * Recent diagnostics from every process, newest last.
+     *
+     * Guest processes write to their own file in the same directory, so this is the only way the
+     * host can show what happened inside `:guestN` without adb.
+     */
+    override fun diagnostics(maxLines: Int): String = try {
+        Log.readAll(appContext, maxLines)
+    } catch (error: Throwable) {
+        "diagnostics unavailable: $error"
+    }
+
+    override fun clearDiagnostics(): Boolean = try {
+        Log.clear(appContext)
+        true
+    } catch (error: Throwable) {
+        Log.e(TAG, "could not clear diagnostics", error)
+        false
+    }
 
     override fun initialize(context: Context): Boolean {
         if (currentState == EngineState.READY) return true

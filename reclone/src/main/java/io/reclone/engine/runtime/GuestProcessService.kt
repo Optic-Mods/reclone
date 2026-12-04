@@ -4,7 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
-import android.util.Log
+import io.reclone.engine.diagnostics.Log
 import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.ipc.IGuestCallback
 import io.reclone.engine.ipc.IGuestProcess

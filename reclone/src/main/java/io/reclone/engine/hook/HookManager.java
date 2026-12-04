@@ -1,13 +1,17 @@
 package io.reclone.engine.hook;
 
-import android.util.Log;
+import android.os.Build;
+import io.reclone.engine.diagnostics.Log;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.reclone.engine.api.HookStatus;
 
 /**
  * Installs the hook set for a guest process.
@@ -107,6 +111,25 @@ public final class HookManager {
             }
         }
         return count;
+    }
+
+    /** Structured per-hook status for {@code EngineInfo}. */
+    public static List<HookStatus> status() {
+        List<HookStatus> statuses = new ArrayList<>();
+        for (IHook hook : INSTANCE.mHooks) {
+            Boolean installed = INSTANCE.mResults.get(hook.name());
+            String detail = installed == null
+                    ? "pending"
+                    : (installed ? "" : "unavailable on API " + Build.VERSION.SDK_INT);
+            statuses.add(new HookStatus(hook.name(), Boolean.TRUE.equals(installed), detail));
+        }
+        Collections.sort(statuses, new Comparator<HookStatus>() {
+            @Override
+            public int compare(HookStatus left, HookStatus right) {
+                return left.getName().compareTo(right.getName());
+            }
+        });
+        return statuses;
     }
 
     /** Human-readable per-hook status for the engine-status screen and logs. */

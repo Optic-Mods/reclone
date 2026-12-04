@@ -3,6 +3,7 @@
     <string name="app_name">ReClone</string>
     <string name="tab_apps">Apps</string>
     <string name="tab_engine">Engine</string>
+    <string name="tab_debug">Debug</string>
     <string name="tab_settings">Settings</string>
     <string name="add_apps_title">Add apps</string>
     <string name="search_apps">Search installed apps</string>
@@ -35,4 +36,15 @@
     <string name="sdk_label">Android SDK: %1$d (minimum %2$d, target %3$d)</string>
     <string name="apps_label">Virtual apps: %1$d</string>
     <string name="process_label">Process: %1$s</string>
+
+    <!-- Debug tab: the host has no adb, so logs leave the device by copy or share. -->
+    <string name="debug_copy">Copy</string>
+    <string name="debug_share">Share</string>
+    <string name="debug_refresh">Refresh</string>
+    <string name="debug_clear">Clear</string>
+    <string name="debug_empty">No log entries yet.</string>
+    <string name="debug_summary">%1$d log lines, newest last</string>
+    <string name="debug_copied">Log copied to the clipboard</string>
+    <string name="debug_copy_failed">Could not copy the log</string>
+    <string name="debug_share_subject">ReClone debug log</string>
 </resources>

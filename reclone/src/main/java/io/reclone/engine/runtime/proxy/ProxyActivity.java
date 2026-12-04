@@ -2,8 +2,8 @@ package io.reclone.engine.runtime.proxy;
 
 import android.app.Activity;
 import android.os.Bundle;
-import android.util.Log;
 
+import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.runtime.guest.GuestRuntime;
 import io.reclone.engine.virtual.VirtualLaunchExtras;
 
@@ -25,10 +25,14 @@ public class ProxyActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        GuestRuntime runtime = GuestRuntime.get();
-        Log.w(TAG, "proxy activity was not rewritten; guest="
-                + (runtime != null ? runtime.describe() : "not bootstrapped")
-                + " target=" + VirtualLaunchExtras.guestActivity(getIntent()));
+        try {
+            GuestRuntime runtime = GuestRuntime.get();
+            Log.w(TAG, "proxy activity was not rewritten; guest="
+                    + (runtime != null ? runtime.describe() : "not bootstrapped")
+                    + " target=" + VirtualLaunchExtras.guestActivity(getIntent()));
+        } catch (Throwable error) {
+            Log.e(TAG, "could not report the un-rewritten launch", error);
+        }
         finish();
     }
 }

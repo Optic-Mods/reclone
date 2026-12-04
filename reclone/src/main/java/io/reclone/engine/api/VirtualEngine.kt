@@ -68,6 +68,17 @@ interface VirtualEngine {
     /** Process slots currently allocated by the engine (diagnostics). */
     fun runningProcesses(): List<String>
 
+    /**
+     * Recent diagnostics from every process, newest last.
+     *
+     * The host has no adb in the target setup, so this is how engine and guest-process failures
+     * become visible: the Debug tab renders it and lets the user copy or share it.
+     */
+    fun diagnostics(maxLines: Int = 2000): String
+
+    /** Deletes the stored log files. Returns false when they could not be removed. */
+    fun clearDiagnostics(): Boolean
+
     fun addCallback(callback: VirtualEngineCallback)
 
     fun removeCallback(callback: VirtualEngineCallback)

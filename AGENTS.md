@@ -54,3 +54,14 @@
   `InstrumentationHook` try reflection, then `NativeActivityThreadFallback` repeats the field writes
   through JNI after the native hidden-API lift. Both paths must use `LaunchRewriter`; never fork the
   rewrite logic, or launches would differ depending on which path installed.
+- Diagnostics: engine code logs through `io.reclone.engine.diagnostics.Log` (a file-backed drop-in
+  for `android.util.Log`). Each process appends to its own file under
+  `filesDir/diagnostics/engine-<process>.log`; `Log.readAll` merges them into one timeline. This is
+  the only way failures leave the device — the target setup has **no adb** — so the Debug tab
+  (copy/share) depends on it. New engine code must use this `Log`, not `android.util.Log`.
+- **Never** install an uncaught-exception handler in the engine: a guest process runs a virtualized
+  app that may set its own, and replacing it would break that app's crash reporting. Catch and log
+  explicitly instead. `tools/verify_static.sh` fails the build if
+  `setDefaultUncaughtExceptionHandler` appears under `reclone/src`.
+- `CrashHandler` is host-only and must stay guarded by `isMainProcess()` in `ReCloneApplication`:
+  the `:crash` report screen and guest processes must not install it.

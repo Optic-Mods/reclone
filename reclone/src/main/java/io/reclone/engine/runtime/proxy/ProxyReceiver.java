@@ -3,7 +3,8 @@ package io.reclone.engine.runtime.proxy;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.util.Log;
+
+import io.reclone.engine.diagnostics.Log;
 
 /**
  * Declared proxy receiver, one per slot, living in {@code :guestN}.
@@ -19,7 +20,12 @@ public class ProxyReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        Log.i(TAG, "broadcast received in guest process: "
-                + (intent != null ? intent.getAction() : "null"));
+        try {
+            Log.install(context);
+            Log.i(TAG, "broadcast received in guest process: "
+                    + (intent != null ? intent.getAction() : "null"));
+        } catch (Throwable error) {
+            android.util.Log.w(TAG, "guest receiver failed", error);
+        }
     }
 }

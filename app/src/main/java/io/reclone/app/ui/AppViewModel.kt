@@ -100,4 +100,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _configuration.postValue(repository.configuration())
         _message.postValue("Setting saved; restart ReClone to apply it")
     }
+
+    /** Engine + guest-process log text for the Debug tab. */
+    fun diagnostics(): String = try {
+        repository.diagnostics()
+    } catch (error: Throwable) {
+        "Diagnostics could not be read: $error"
+    }
+
+    fun clearDiagnostics() {
+        val cleared = try {
+            repository.clearDiagnostics()
+        } catch (error: Throwable) {
+            false
+        }
+        _message.postValue(if (cleared) "Log cleared" else "Log could not be cleared")
+    }
 }

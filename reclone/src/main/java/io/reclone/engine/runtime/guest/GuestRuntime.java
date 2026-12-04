@@ -10,7 +10,6 @@ import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
-import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -23,6 +22,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import dalvik.system.PathClassLoader;
+import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.hook.HiddenApi;
 import io.reclone.engine.hook.HookManager;
 import io.reclone.engine.hook.hooks.ActivityManagerHook;
@@ -120,6 +120,12 @@ public final class GuestRuntime implements GuestEnvironment {
      *         the caller reports the failure instead of starting an unisolated process
      */
     public static GuestRuntime bootstrap(Context hostContext, Intent payload) {
+        // First statement in the guest process's engine code: from here on every failure below is
+        // written to the shared log the host's Debug tab reads. No uncaught-exception handler is
+        // installed — the virtualized app may set its own, and replacing it would break its crash
+        // reporting. Failures are caught explicitly instead.
+        Log.install(hostContext);
+        Log.i(TAG, "bootstrap requested in " + Log.processName());
         if (payload == null) {
             Log.w(TAG, "bootstrap without a payload");
             return null;
