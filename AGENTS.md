@@ -47,6 +47,14 @@
   engine callback.
 - Screens live in `ui/screens`, shared composables in `ui/components`, theme in `ui/theme`.
   `AddAppActivity` must keep `EXTRA_PACKAGE_NAME` / `EXTRA_APK_URI` — `MainActivity` reads them.
+- Material 3 `Text` has **no** `textIsSelectable` parameter (that is a View attribute). Wrap the
+  text in `androidx.compose.foundation.text.selection.SelectionContainer` instead — that is how
+  the debug log stays copyable.
+- `Icons.Filled.*` are `ImageVector`, not `Painter`. Composables that take a `Painter` need
+  `rememberVectorPainter(Icons.Filled.X)` at the call site, or `painterResource(...)` for
+  `res/drawable` vectors.
+- `Modifier.size/width/height/padding` all need their own `androidx.compose.foundation.layout.*`
+  import; a missing one surfaces only at compile time (`Unresolved reference: size`).
 
 ## Pitfalls
 

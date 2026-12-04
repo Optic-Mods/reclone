@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -98,7 +100,7 @@ fun DebugScreen(viewModel: AppViewModel) {
                 modifier = Modifier.weight(1f)
             )
             DebugAction(
-                icon = Icons.Filled.Share,
+                icon = rememberVectorPainter(Icons.Filled.Share),
                 label = stringResource(R.string.debug_share),
                 onClick = {
                     val shared = LogSharing.share(
@@ -119,13 +121,13 @@ fun DebugScreen(viewModel: AppViewModel) {
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             DebugAction(
-                icon = Icons.Filled.Refresh,
+                icon = rememberVectorPainter(Icons.Filled.Refresh),
                 label = stringResource(R.string.debug_refresh),
                 onClick = { log = viewModel.diagnostics() },
                 modifier = Modifier.weight(1f)
             )
             DebugAction(
-                icon = Icons.Filled.Clear,
+                icon = rememberVectorPainter(Icons.Filled.Clear),
                 label = stringResource(R.string.debug_clear),
                 onClick = {
                     viewModel.clearDiagnostics()
@@ -144,16 +146,19 @@ fun DebugScreen(viewModel: AppViewModel) {
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            Text(
-                text = log.ifBlank { stringResource(R.string.debug_empty) },
-                style = MonoTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(Spacing.md),
-                textIsSelectable = true
-            )
+            // Material3's Text has no textIsSelectable; SelectionContainer is the Compose
+            // equivalent, and it keeps the log copyable for bug reports.
+            SelectionContainer {
+                Text(
+                    text = log.ifBlank { stringResource(R.string.debug_empty) },
+                    style = MonoTextStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(Spacing.md)
+                )
+            }
         }
     }
 }
