@@ -9,7 +9,6 @@ import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.ipc.IGuestCallback
 import io.reclone.engine.ipc.IGuestProcess
 import io.reclone.engine.ipc.PermissionRequest
-import io.reclone.engine.runtime.guest.GuestInstrumentation
 import io.reclone.engine.runtime.guest.GuestPermissionState
 
 /**
@@ -56,14 +55,10 @@ open class GuestProcessService : Service() {
             permissions: Array<out String>?,
             grantResults: IntArray?
         ) {
-            // The decision has to land in the guest's own state *and* reach the activity that is
-            // waiting for it, exactly like a platform result.
+            // The decision lands in the guest's own state; every later permission check is answered
+            // from there by the package/activity/app-ops hooks, so it is enforced for the session.
             GuestPermissionState.apply(permissions, grantResults)
-            GuestInstrumentation.deliverPermissionResult(
-                requestId,
-                permissions ?: emptyArray(),
-                grantResults ?: IntArray(0)
-            )
+            Log.i(TAG, "permission decision for request $requestId applied in the guest")
         }
 
         override fun onSessionCancelled(sessionId: Int, reason: String?) {
@@ -121,8 +116,3 @@ open class GuestProcessService : Service() {
     }
 }
 
-/** Each alias is declared with a distinct android:process in the library manifest. */
-class GuestProcessSlot0 : GuestProcessService()
-class GuestProcessSlot1 : GuestProcessService()
-class GuestProcessSlot2 : GuestProcessService()
-class GuestProcessSlot3 : GuestProcessService()

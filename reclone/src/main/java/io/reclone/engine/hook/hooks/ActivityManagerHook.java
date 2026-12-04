@@ -34,7 +34,7 @@ public final class ActivityManagerHook extends ClassInvocationStub {
     }
 
     @Override
-    protected Object getWho() {
+    public Object getWho() {
         Object singleton = findSingleton();
         if (singleton == null) {
             return null;
@@ -47,7 +47,7 @@ public final class ActivityManagerHook extends ClassInvocationStub {
     }
 
     @Override
-    protected void inject(Object base, Object proxy) {
+    public void inject(Object base, Object proxy) {
         Object singleton = findSingleton();
         if (singleton == null) {
             Log.w(TAG, NAME + ": no IActivityManager holder on this release");

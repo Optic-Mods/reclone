@@ -24,13 +24,13 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
 
     /** The service that will be replaced. */
     @Override
-    protected final Object getWho() {
+    public final Object getWho() {
         return mBaseBinder;
     }
 
     /** Writes the proxy into the framework's service slot. */
     @Override
-    protected abstract void inject(Object base, Object proxy);
+    public abstract void inject(Object base, Object proxy);
 
     @Override
     public String getInterfaceDescriptor() throws RemoteException {
@@ -63,8 +63,8 @@ public abstract class BinderInvocationStub extends ClassInvocationStub implement
     }
 
     @Override
-    public void transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-        mBaseBinder.transact(code, data, reply, flags);
+    public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        return mBaseBinder.transact(code, data, reply, flags);
     }
 
     @Override

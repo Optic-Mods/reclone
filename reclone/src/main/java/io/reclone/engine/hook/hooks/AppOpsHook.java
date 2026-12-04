@@ -59,7 +59,7 @@ public final class AppOpsHook extends ClassInvocationStub {
     }
 
     @Override
-    protected Object getWho() {
+    public Object getWho() {
         GuestRuntime runtime = GuestRuntime.get();
         if (runtime == null) {
             return null;
@@ -69,7 +69,7 @@ public final class AppOpsHook extends ClassInvocationStub {
     }
 
     @Override
-    protected void inject(Object base, Object proxy) {
+    public void inject(Object base, Object proxy) {
         GuestRuntime runtime = GuestRuntime.get();
         if (runtime == null) {
             return;

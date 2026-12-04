@@ -33,7 +33,7 @@ public final class PackageManagerHook extends ClassInvocationStub {
     }
 
     @Override
-    protected Object getWho() {
+    public Object getWho() {
         Class<?> activityThread = QuietReflector.findClass("android.app.ActivityThread");
         return activityThread != null
                 ? QuietReflector.getStaticField(activityThread, "sPackageManager")
@@ -41,7 +41,7 @@ public final class PackageManagerHook extends ClassInvocationStub {
     }
 
     @Override
-    protected void inject(Object base, Object proxy) {
+    public void inject(Object base, Object proxy) {
         Class<?> activityThread = QuietReflector.findClass("android.app.ActivityThread");
         if (activityThread == null) {
             return;

@@ -127,6 +127,11 @@ class ReCloneEngine(
                 transport = transport,
                 sessions = sessions,
                 appLookup = ::find,
+                grantedLookup = { packageName, userId, requested ->
+                    requested.filter {
+                        permissions.isGuestGranted(packageName, userId, it)
+                    }
+                },
                 onSessionChanged = ::onSessionChanged
             )
             coordinator = launchCoordinator
@@ -178,8 +183,9 @@ class ReCloneEngine(
     }
 
     override fun install(source: InstallSource, userId: Int): InstallResult {
-        val context = appContext
-            ?: return InstallResult(false, message = "ReClone engine is not initialized")
+        if (appContext == null) {
+            return InstallResult(false, message = "ReClone engine is not initialized")
+        }
         if (currentState != EngineState.READY) {
             return InstallResult(false, message = "ReClone engine is not ready")
         }

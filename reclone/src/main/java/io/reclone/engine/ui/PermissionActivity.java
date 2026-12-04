@@ -42,6 +42,10 @@ public class PermissionActivity extends Activity {
     private int requestId;
     private int userId;
 
+    /** Permissions still to ask the platform for; requested once the activity is resumed. */
+    private String[] missingHostPermissions;
+    private boolean requestPending;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -75,7 +79,26 @@ public class PermissionActivity extends Activity {
             return;
         }
 
-        requestPermissions(missing.toArray(new String[0]), REQUEST_CODE);
+        // requestPermissions() must not run from onCreate: the activity is not resumed yet and
+        // the platform can drop the request, leaving the guest waiting forever.
+        missingHostPermissions = missing.toArray(new String[0]);
+        requestPending = true;
+    }
+
+    @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        if (!requestPending) {
+            return;
+        }
+        requestPending = false;
+        String[] toRequest = missingHostPermissions;
+        missingHostPermissions = null;
+        if (toRequest == null || toRequest.length == 0) {
+            finishWithResult(requested, new int[requested.length]);
+            return;
+        }
+        requestPermissions(toRequest, REQUEST_CODE);
     }
 
     @Override

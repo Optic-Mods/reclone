@@ -71,7 +71,10 @@ public final class NativeActivityThreadFallback {
             if (!javaHandlerHookInstalled) {
                 Object handler = QuietReflector.getField(activityThread, "mH");
                 if (handler instanceof Handler) {
-                    sOriginalCallback = ((Handler) handler).getCallback();
+                    Object existing = QuietReflector.getField(handler, "mCallback");
+                    sOriginalCallback = existing instanceof Handler.Callback
+                            ? (Handler.Callback) existing
+                            : null;
                 }
                 callback = new FallbackCallback();
             }

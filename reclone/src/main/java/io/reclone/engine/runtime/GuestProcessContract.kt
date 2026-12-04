@@ -25,6 +25,9 @@ object GuestProcessContract {
     const val EXTRA_MAIN_ACTIVITY = "io.reclone.engine.extra.MAIN_ACTIVITY"
     const val EXTRA_LABEL = "io.reclone.engine.extra.LABEL"
     const val EXTRA_PERMISSIONS = "io.reclone.engine.extra.PERMISSIONS"
+
+    /** Permissions the user already granted; the guest seeds its decision table from this. */
+    const val EXTRA_GRANTED_PERMISSIONS = "io.reclone.engine.extra.GRANTED_PERMISSIONS"
     const val EXTRA_PROCESS_NAME = "io.reclone.engine.extra.PROCESS_NAME"
 
     /** Intent that starts the generated guest service of [LaunchSpec.slot]. */
@@ -43,6 +46,10 @@ object GuestProcessContract {
             putExtra(EXTRA_MAIN_ACTIVITY, spec.mainActivity)
             putExtra(EXTRA_LABEL, spec.label)
             putStringArrayListExtra(EXTRA_PERMISSIONS, ArrayList(spec.permissions))
+            putStringArrayListExtra(
+                EXTRA_GRANTED_PERMISSIONS,
+                ArrayList(spec.grantedPermissions)
+            )
             putExtra(EXTRA_PROCESS_NAME, spec.processName)
         }
     }

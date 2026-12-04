@@ -19,6 +19,14 @@ data class LaunchSpec(
     val mainActivity: String,
     val label: String,
     val permissions: List<String>,
+    /**
+     * Permissions the user already granted to this virtual app.
+     *
+     * Carried at launch so the guest starts with the real decisions instead of an empty table:
+     * without it a permission granted in an earlier session is invisible to the guest until it
+     * happens to request it again.
+     */
+    val grantedPermissions: List<String> = emptyList(),
     val processName: String
 ) {
     val isUsable: Boolean
@@ -29,7 +37,8 @@ data class LaunchSpec(
             session: LaunchSessionRegistry.Session,
             app: VirtualAppInfo,
             slot: Int,
-            processName: String
+            processName: String,
+            grantedPermissions: List<String> = emptyList()
         ): LaunchSpec = LaunchSpec(
             sessionId = session.id,
             packageName = app.packageName,
@@ -40,6 +49,7 @@ data class LaunchSpec(
             mainActivity = app.mainActivity,
             label = app.label,
             permissions = app.requestedPermissions,
+            grantedPermissions = grantedPermissions,
             processName = processName
         )
     }

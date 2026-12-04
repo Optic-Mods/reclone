@@ -329,6 +329,9 @@ for base, dirs, files in os.walk(root):
         path = os.path.join(base, name)
         rel = os.path.relpath(path, root)
         text = open(path, encoding='utf-8').read()
+        # <uses-permission> carries android:name but names a permission, not a class; the
+        # engine declares ~250 of them, so they must not be scanned as component references.
+        text = re.sub(r'<uses-permission\b[^>]*>', '', text, flags=re.S)
         namespace = None
         module_dir = os.path.dirname(path)
         while module_dir != root and not os.path.isfile(os.path.join(module_dir, 'build.gradle')):
@@ -470,6 +473,77 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'native core inconsistency'; fi
 }
 
+check_permissions() {
+    printf '== Permission surface\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+root = sys.argv[1]
+NS = '{http://schemas.android.com/apk/res/android}'
+
+manifest = os.path.join(root, 'reclone/src/main/AndroidManifest.xml')
+reference = os.path.join(root, 'reference/NewBlackbox/Bcore/src/main/AndroidManifest.xml')
+
+problems = []
+
+
+def permissions_of(path):
+    tree = ET.parse(path)
+    out = []
+    for element in tree.getroot().findall('uses-permission'):
+        name = element.get(NS + 'name')
+        if name:
+            out.append(name.strip())
+    return out
+
+
+declared = permissions_of(manifest)
+
+seen = set()
+for name in declared:
+    if name in seen:
+        problems.append('duplicate uses-permission: %s' % name)
+    seen.add(name)
+
+# The engine can only delegate a permission the host declares, so the manifest must cover
+# everything the reference engine exposes. A missing entry fails silently at runtime (the
+# guest is simply denied forever), which is exactly the kind of bug this check must catch.
+if os.path.isfile(reference):
+    for name in permissions_of(reference):
+        if name not in seen:
+            problems.append('reference permission not declared: %s' % name)
+else:
+    print('      reference manifest absent; drift check skipped')
+
+# Every permission the hooks reason about must also be declared, or the hook answers a
+# question the platform will never let the host exercise.
+engine_dir = os.path.join(root, 'reclone/src/main/java/io/reclone/engine')
+pattern = re.compile(r'"(android\.permission\.[A-Z0-9_]+)"')
+for dirpath, _, filenames in os.walk(engine_dir):
+    for filename in filenames:
+        if not filename.endswith(('.java', '.kt')):
+            continue
+        path = os.path.join(dirpath, filename)
+        try:
+            text = open(path, encoding='utf-8', errors='replace').read()
+        except OSError:
+            continue
+        for match in pattern.findall(text):
+            if match not in seen:
+                problems.append('%s references undeclared %s'
+                                % (os.path.relpath(path, root), match))
+
+for problem in problems:
+    print('FAIL  ' + problem)
+print('      %d permissions declared, %d problem(s)' % (len(seen), len(problems)))
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'permission manifest is incomplete'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -477,6 +551,7 @@ check_aidl
 check_virtual_components
 check_native
 check_sources
+check_permissions
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

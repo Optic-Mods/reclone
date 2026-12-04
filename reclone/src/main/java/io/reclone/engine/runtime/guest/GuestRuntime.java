@@ -144,6 +144,11 @@ public final class GuestRuntime implements GuestEnvironment {
             return null;
         }
 
+        // Seed the guest's permission table before anything else can ask. Without this a
+        // permission the user granted in an earlier session would read as denied until the guest
+        // happened to request it again, which is why cloned apps used to "forget" their grants.
+        seedPermissions(payload);
+
         try {
             File dataDir = new File(new File(hostContext.getFilesDir(), "virtual"), userId + "/" + packageName);
             File filesDir = new File(dataDir, "data");
@@ -284,6 +289,34 @@ public final class GuestRuntime implements GuestEnvironment {
             writer.write('\u0000');
         } catch (Throwable error) {
             Log.w(TAG, "cannot write the cmdline redirect", error);
+        }
+    }
+
+    /**
+     * Applies the host's permission decisions to this process's guest table.
+     *
+     * The payload only ever carries permissions the host itself holds and the user granted to
+     * this virtual app, so seeding is additive: an absent permission stays denied, which is the
+     * safe default enforced by {@link GuestPermissionState}.
+     */
+    private static void seedPermissions(Intent payload) {
+        try {
+            java.util.ArrayList<String> granted =
+                    payload.getStringArrayListExtra(GuestProcessContract.EXTRA_GRANTED_PERMISSIONS);
+            if (granted == null || granted.isEmpty()) {
+                Log.i(TAG, "no pre-granted permissions for this launch");
+                return;
+            }
+            Map<String, Boolean> decisions = new HashMap<>();
+            for (String permission : granted) {
+                if (permission != null && !permission.isEmpty()) {
+                    decisions.put(permission, Boolean.TRUE);
+                }
+            }
+            GuestPermissionState.seed(decisions);
+            Log.i(TAG, "seeded " + decisions.size() + " granted permission(s)");
+        } catch (Throwable error) {
+            Log.w(TAG, "cannot seed permission decisions", error);
         }
     }
 

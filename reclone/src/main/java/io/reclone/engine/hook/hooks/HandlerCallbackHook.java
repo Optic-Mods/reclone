@@ -65,8 +65,16 @@ public final class HandlerCallbackHook implements IHook {
             }
 
             mHandler = (Handler) handler;
-            mOriginal = mHandler.getCallback();
-            mHandler.setCallback(new Interceptor());
+            // Handler.getCallback()/setCallback() are hidden API and absent from the SDK stubs, so
+            // the field is the only portable route. A refusal is non-fatal: the caller falls back
+            // to the native installer instead of launching without rewriting.
+            Object existing = QuietReflector.getField(mHandler, "mCallback");
+            mOriginal = existing instanceof Handler.Callback ? (Handler.Callback) existing : null;
+            if (!QuietReflector.setField(mHandler, "mCallback", new Interceptor())) {
+                Log.w(TAG, NAME + ": cannot replace Handler.mCallback");
+                mHandler = null;
+                return false;
+            }
             mInstalled = true;
             Log.i(TAG, NAME + ": installed");
             return true;
@@ -79,7 +87,7 @@ public final class HandlerCallbackHook implements IHook {
     @Override
     public void uninstall() {
         if (mHandler != null) {
-            mHandler.setCallback(mOriginal);
+            QuietReflector.setField(mHandler, "mCallback", mOriginal);
         }
         mInstalled = false;
     }

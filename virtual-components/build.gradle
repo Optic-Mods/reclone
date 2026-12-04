@@ -74,6 +74,8 @@ def renderManifest = { int slots ->
             android:process=":guest${i}"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:taskAffinity="\${applicationId}.guest${i}"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name="io.reclone.virtual.components.GuestProxyService${i}"

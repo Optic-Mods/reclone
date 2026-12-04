@@ -31,6 +31,15 @@ class LaunchCoordinator(
     private val transport: EngineTransport,
     private val sessions: LaunchSessionRegistry,
     private val appLookup: (String, Int) -> VirtualAppInfo?,
+    /**
+     * Permissions already granted to a virtual app, resolved by the host.
+     *
+     * Kept as a lambda so the launch pipeline stays independent of the permission package; the
+     * engine wires it to [io.reclone.engine.permission.PermissionManager].
+     */
+    private val grantedLookup: (String, Int, List<String>) -> List<String> = { _, _, _ ->
+        emptyList()
+    },
     private val onSessionChanged: (LaunchSessionInfo) -> Unit
 ) {
 
@@ -54,7 +63,13 @@ class LaunchCoordinator(
         val session = sessions.reserve(packageName, userId, java.util.UUID.randomUUID().toString())
         publish(session.id, LaunchStage.PREPARING)
 
-        val spec = LaunchSpec.from(session, app, slot = -1, processName = "")
+        val spec = LaunchSpec.from(
+            session,
+            app,
+            slot = -1,
+            processName = "",
+            grantedPermissions = grantedFor(app)
+        )
         val slot = allocator.allocate(packageName, userId, spec)
         if (slot == null) {
             fail(session.id, "No free virtual process slot. Stop a running app and retry.")
@@ -165,6 +180,19 @@ class LaunchCoordinator(
     private fun releaseSlot(registrySlot: Int) {
         if (registrySlot < 0) return
         runCatching { allocator.release("slot-$registrySlot") }
+    }
+
+    /**
+     * Permissions the user already granted to this app, so the guest can start with them.
+     *
+     * A failure here must never block a launch: an empty list only means the guest re-asks on
+     * first use instead of starting with its previous answers.
+     */
+    private fun grantedFor(app: VirtualAppInfo): List<String> = try {
+        grantedLookup(app.packageName, app.userId, app.requestedPermissions)
+    } catch (error: Throwable) {
+        Log.w(TAG, "could not resolve granted permissions", error)
+        emptyList()
     }
 
     private fun notifyGuest(sessionId: Int, reason: String) {
