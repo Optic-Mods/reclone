@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import io.reclone.engine.BuildConfig;
 import io.reclone.engine.api.InstallSource;
 import io.reclone.engine.api.VirtualAppInfo;
 import io.reclone.engine.api.VirtualAppStatus;
@@ -166,11 +167,12 @@ public final class VirtualPackageInstaller {
             return new InstallOutcome(false, "APK could not be parsed");
         }
         AbiSupport.AbiVerdict abi = AbiSupport.INSTANCE.check(
-                apkAbiDirectories(sourceApk), Arrays.asList(Build.SUPPORTED_ABIS));
+                apkAbiDirectories(sourceApk), usableDeviceAbis());
         if (abi instanceof AbiSupport.AbiVerdict.Unsupported) {
             Set<String> apkAbis = ((AbiSupport.AbiVerdict.Unsupported) abi).getApkAbis();
             return new InstallOutcome(false,
-                    "APK has no native libraries for this device (" + join(apkAbis) + ")");
+                    "APK has no native libraries this build can run ("
+                            + join(apkAbis) + ")");
         }
 
         VirtualPackageLayout layout = layout(packageName, userId);
@@ -355,6 +357,26 @@ public final class VirtualPackageInstaller {
                 PackageInfoCompat.getLongVersionCode(packageInfo),
                 launchActivity == null ? "" : launchActivity,
                 permissions);
+    }
+
+    /**
+     * Device ABIs this build can actually execute, most preferred first.
+     *
+     * <p>{@code Build.SUPPORTED_ABIS} describes the device, not the app: on an x86 emulator it
+     * reports {@code x86_64/x86}, and an APK carrying only those would install and then fail in the
+     * guest with {@code UnsatisfiedLinkError} because the engine's native core is not built for
+     * them. Intersecting with {@code BuildConfig.SUPPORTED_ABIS} keeps the choice to ABIs that
+     * really exist in this APK.
+     */
+    private static List<String> usableDeviceAbis() {
+        List<String> engineAbis = Arrays.asList(BuildConfig.SUPPORTED_ABIS.split(","));
+        List<String> usable = new ArrayList<>();
+        for (String abi : Build.SUPPORTED_ABIS) {
+            if (engineAbis.contains(abi)) {
+                usable.add(abi);
+            }
+        }
+        return usable;
     }
 
     private Set<String> apkAbiDirectories(File apk) {

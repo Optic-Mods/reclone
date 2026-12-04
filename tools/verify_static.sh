@@ -573,12 +573,80 @@ check_readonly_apk() {
     fi
 }
 
+# ------------------------------------------------------------- ABI target consistency
+check_abi_targets() {
+    printf '== ABI targets\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+engine = os.path.join(root, 'reclone', 'build.gradle')
+app = os.path.join(root, 'app', 'build.gradle')
+problems = []
+
+
+def filters(path):
+    """abiFilters lists declared in a build file, as a flat set of ABI names."""
+    if not os.path.isfile(path):
+        return set()
+    with open(path, 'r', encoding='utf-8') as handle:
+        text = handle.read()
+    found = set()
+    for line in re.findall(r'abiFilters\s+([^\n]+)', text):
+        found.update(re.findall(r"'([a-z0-9_-]+)'", line))
+    return found
+
+
+engine_abis = filters(engine)
+app_abis = filters(app)
+# The engine's native core only exists for these; anything else cannot run a guest.
+expected = {'arm64-v8a', 'armeabi-v7a'}
+
+if not engine_abis:
+    problems.append('reclone/build.gradle declares no abiFilters')
+elif engine_abis != expected:
+    problems.append('reclone abiFilters is %s, expected %s'
+                    % (sorted(engine_abis), sorted(expected)))
+
+if not app_abis:
+    problems.append('app/build.gradle declares no abiFilters: the APK would ship every ABI '
+                    'a dependency bundles')
+elif app_abis != engine_abis:
+    problems.append('app abiFilters %s differ from the engine %s'
+                    % (sorted(app_abis), sorted(engine_abis)))
+
+# The runtime filters device ABIs against this list, so it must match the build filters.
+if os.path.isfile(engine):
+    with open(engine, 'r', encoding='utf-8') as handle:
+        match = re.search(
+            r"buildConfigField\s+'String'\s*,\s*'SUPPORTED_ABIS'\s*,\s*'?\"([^\"]*)\"'?",
+            handle.read())
+    if not match:
+        problems.append('reclone/build.gradle has no SUPPORTED_ABIS buildConfigField')
+    else:
+        declared = set(part for part in match.group(1).split(',') if part)
+        if declared != engine_abis:
+            problems.append('SUPPORTED_ABIS %s differs from abiFilters %s'
+                            % (sorted(declared), sorted(engine_abis)))
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      app and engine target %s' % ', '.join(sorted(engine_abis)))
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'ABI targets disagree'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
 check_aidl
 check_virtual_components
 check_native
+check_abi_targets
 check_cpp_symbols
 check_readonly_apk
 check_sources

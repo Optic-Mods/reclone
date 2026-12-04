@@ -122,15 +122,12 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         return JNI_ERR;
     }
 
-    // Lift hidden-API restrictions as the very first thing the engine does. Running it here means
-    // the exemption is applied the moment libreclone.so is mapped - before any hook installs and
-    // before any reflection runs - and nothing has to call a native method to trigger it.
-    const int hiddenApi = reclone::disableHiddenApiRestrictions(env);
-    if (hiddenApi == reclone::HIDDEN_API_OK) {
-        LOGI("JNI_OnLoad: hidden-API exemption applied");
-    } else {
-        LOGW("JNI_OnLoad: hidden-API exemption incomplete (status %d)", hiddenApi);
-    }
+    // Do NOT lift hidden-API restrictions here. JNI_OnLoad runs inside System.loadLibrary, which
+    // itself runs inside NativeCore's static initializer; calling ART's setHiddenApiExemptions from
+    // this re-entrant position deadlocks (the thread is inside the loader with the class-init lock
+    // held, and the ART entry point blocks waiting for the runtime to be serviceable again). The
+    // observed symptom was a bootstrap that logged nothing more and then timed out.
+    // The lift is the first action of GuestRuntime.bootstrap instead, where it is a normal JNI call.
 
     jclass nativeCore = env->FindClass(kNativeCoreClass);
     if (nativeCore == nullptr) {

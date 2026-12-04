@@ -18,6 +18,11 @@ android {
 
         buildConfigField 'int', 'VIRTUAL_SLOT_COUNT', "$virtualSlotCount"
 
+        // Same list as abiFilters below, exposed to the runtime. The installer must refuse an APK
+        // whose native code only covers an ABI this build does not ship: on an x86 emulator the
+        // platform would happily "support" it and the guest would die with UnsatisfiedLinkError.
+        buildConfigField 'String', 'SUPPORTED_ABIS', '"arm64-v8a,armeabi-v7a"'
+
         // Only the ABIs with a vendored Dobby prebuilt. tools/verify_static.sh keeps this list and
         // src/main/cpp/third_party/dobby in sync; adding an ABI requires a Dobby build for it.
         ndk {

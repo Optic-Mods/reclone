@@ -137,8 +137,9 @@ public final class GuestRuntime implements GuestEnvironment {
         Log.i(TAG, "bootstrap requested in " + Log.processName());
 
         // Load the native core first and apply the hidden-API exemption before anything below
-        // reflects into the framework. The lift itself happens inside JNI_OnLoad, so this call is
-        // what maps libreclone.so and reports the outcome; every later step runs unrestricted.
+        // reflects into the framework. This must run from a normal JNI call (not from JNI_OnLoad,
+        // see the note there): the exemption call re-enters ART and deadlocks if it happens while
+        // the library is still loading. Everything after this line runs unrestricted.
         int hiddenApi = NativeCore.prepareHiddenApi();
         if (hiddenApi != NativeCore.HIDDEN_API_OK) {
             Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)");

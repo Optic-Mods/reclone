@@ -9,7 +9,7 @@ Three requirements cannot be met from Java:
 
 | Requirement | Why Java is not enough | Where it lives |
 | --- | --- | --- |
-| Hidden-API exemption | ART evaluates hidden-API policy against the **caller's domain**. A Java caller is always in the "application" domain, so `VMRuntime.setHiddenApiExemptions` is refused or ignored. Called from JNI, the platform entry point is reachable and the exemption applies process-wide. Applied from `JNI_OnLoad`, so it lands before any hook or reflection. | `src/main/cpp/HiddenApi.cpp`, `src/main/cpp/JniBridge.cpp` |
+| Hidden-API exemption | ART evaluates hidden-API policy against the **caller's domain**. A Java caller is always in the "application" domain, so `VMRuntime.setHiddenApiExemptions` is refused or ignored. Called from JNI, the platform entry point is reachable and the exemption applies process-wide. It must run from a normal JNI call as the first step of `GuestRuntime.bootstrap` — **not** from `JNI_OnLoad`, which deadlocks inside ART. | `src/main/cpp/HiddenApi.cpp`, `src/main/cpp/JniBridge.cpp` |
 | Storage isolation | `java.io`, SQLite, `SharedPreferences`, native `fopen` and every NDK library funnel through libc. Patching only the Java layer leaves native consumers unisolated. | `src/main/cpp/IOUniformer.cpp` |
 | Guest native libraries | A virtual APK's `.so` files load only if `Runtime.nativeLoad` is pointed at that package's extracted `lib/<abi>` directory. | `src/main/cpp/NativeLoadHook.cpp` |
 

@@ -130,15 +130,27 @@ bool applyThroughArtSymbol(JNIEnv *env) {
         return false;
     }
 
-    jclass stringClass = env->FindClass("java/lang/String");
+    // The second argument is the declaring class, not the String class used to build the array.
+    // ART ignores it for this static entry point, but passing the wrong class here would be a
+    // silent trap for any build where the resolved symbol is an instance method instead.
+    jclass vmRuntimeClass = env->FindClass("dalvik/system/VMRuntime");
+    if (vmRuntimeClass == nullptr) {
+        env->ExceptionClear();
+        env->DeleteLocalRef(exemptions);
+        return false;
+    }
+
     auto apply = reinterpret_cast<void (*)(JNIEnv *, jclass, jobjectArray)>(target);
-    apply(env, stringClass, exemptions);
+    apply(env, vmRuntimeClass, exemptions);
+    env->DeleteLocalRef(vmRuntimeClass);
 
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         LOGW("hidden API: ART entry point raised, falling back");
+        env->DeleteLocalRef(exemptions);
         return false;
     }
+    env->DeleteLocalRef(exemptions);
     return true;
 }
 
