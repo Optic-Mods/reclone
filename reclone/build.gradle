@@ -15,6 +15,11 @@ android {
         consumerProguardFiles 'consumer-rules.pro'
     }
 
+    // AIDL contracts live in src/main/aidl and are compiled by AGP.
+    buildFeatures {
+        aidl true
+    }
+
     buildTypes {
         release {
             minifyEnabled false

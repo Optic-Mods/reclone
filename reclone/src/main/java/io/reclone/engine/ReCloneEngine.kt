@@ -18,26 +18,43 @@ import io.reclone.engine.api.VirtualEngineCallback
 import io.reclone.engine.compat.AndroidCompat
 import io.reclone.engine.compat.CompatPolicy
 import io.reclone.engine.compat.DefaultCompatPolicy
+import io.reclone.engine.ipc.BinderEngineTransport
+import io.reclone.engine.ipc.EngineTransport
+import io.reclone.engine.ipc.GuestObserver
+import io.reclone.engine.ipc.GuestProcessInfo
+import io.reclone.engine.process.BinderProcessAllocator
 import io.reclone.engine.process.InMemoryProcessAllocator
 import io.reclone.engine.process.ProcessAllocator
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Foundation implementation of [VirtualEngine].
- *
- * It owns an app registry, configuration and process-slot bookkeeping. Actual
- * isolation (framework hooks, proxy components and native shims) is deliberately
- * absent here: it belongs behind a future implementation of [ProcessAllocator]
- * and internal services, never in the application module.
+ * Implementation of [VirtualEngine] backed by a Binder registry and real guest
+ * processes. Framework hooking and native isolation remain out of scope, but
+ * process creation, IPC and lifecycle are real.
  */
 class ReCloneEngine(
     private val compatPolicy: CompatPolicy = DefaultCompatPolicy(),
-    private val processAllocator: ProcessAllocator = InMemoryProcessAllocator()
+    private val processAllocator: ProcessAllocator? = null,
+    private val transport: EngineTransport = BinderEngineTransport()
 ) : VirtualEngine {
 
     private val lock = Any()
     private val apps = LinkedHashMap<String, VirtualAppInfo>()
     private val callbacks = CopyOnWriteArrayList<VirtualEngineCallback>()
+
+    private var activeAllocator: ProcessAllocator = InMemoryProcessAllocator()
+
+    private val guestObserver = object : GuestObserver {
+        override fun onGuestAttached(info: GuestProcessInfo) {
+            setStatus(info.packageName, info.userId, VirtualAppStatus.RUNNING)
+        }
+
+        override fun onGuestDetached(slotId: Int) {
+            activeAllocator.allocated()
+                .firstOrNull { it.id == "slot-$slotId" }
+                ?.let { setStatus(it.packageName, it.userId, VirtualAppStatus.INSTALLED) }
+        }
+    }
 
     @Volatile
     private var currentState: EngineState = EngineState.UNINITIALIZED
@@ -53,7 +70,11 @@ class ReCloneEngine(
         if (currentState == EngineState.INITIALIZING) return false
         setState(EngineState.INITIALIZING)
         return try {
-            appContext = context.applicationContext
+            val ctx = context.applicationContext
+            appContext = ctx
+            if (!transport.start()) throw IllegalStateException("Engine transport unavailable")
+            activeAllocator = processAllocator ?: BinderProcessAllocator(ctx, transport)
+            transport.addObserver(guestObserver)
             loadApps()
             setState(EngineState.READY)
             true
@@ -126,21 +147,18 @@ class ReCloneEngine(
         if (find(packageName, userId) == null) {
             return LaunchResult(false, "Application is not added to ReClone")
         }
-        // The real launch path will allocate a process through processAllocator,
-        // install proxy components and redirect framework calls. Until that
-        // layer exists we report an explicit failure instead of pretending.
-        return LaunchResult(
-            false,
-            "Virtual launch is not available in this foundation build"
-        )
+        val slot = activeAllocator.allocate(packageName, userId)
+            ?: return LaunchResult(false, "Could not start a virtual process")
+        setStatus(packageName, userId, VirtualAppStatus.RUNNING)
+        return LaunchResult(true, "Started in ${slot.processName.ifEmpty { slot.id }}")
     }
 
     override fun stop(packageName: String, userId: Int): Boolean {
-        val slots = processAllocator.allocated().filter {
+        val slots = activeAllocator.allocated().filter {
             it.packageName == packageName && it.userId == userId
         }
         val stopped = slots.isNotEmpty()
-        slots.forEach { processAllocator.release(it.id) }
+        slots.forEach { activeAllocator.release(it.id) }
         if (stopped) {
             setStatus(packageName, userId, VirtualAppStatus.INSTALLED)
         }
@@ -154,8 +172,9 @@ class ReCloneEngine(
         return true
     }
 
-    override fun runningProcesses(): List<String> = processAllocator.allocated().map {
-        "${it.packageName} (user ${it.userId}, ${it.id})"
+    override fun runningProcesses(): List<String> = activeAllocator.allocated().map {
+        val process = if (it.processName.isEmpty()) "" else ", ${it.processName}"
+        "${it.packageName} (user ${it.userId}, ${it.id}$process)"
     }
 
     override fun addCallback(callback: VirtualEngineCallback) {

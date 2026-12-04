@@ -12,6 +12,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ReClone">
 
+        <!-- Framework-only report screen in its own process: the crashing process's
+             main looper is already dead when the handler runs. -->
+        <activity
+            android:name="io.reclone.crash.CrashActivity"
+            android:process=":crash"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
         <activity
             android:name=".ui.AddAppActivity"
             android:exported="false"

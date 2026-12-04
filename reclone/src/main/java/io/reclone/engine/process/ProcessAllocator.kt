@@ -2,27 +2,23 @@ package io.reclone.engine.process
 
 import java.util.UUID
 
-/** A reserved execution slot. Today this is metadata only; a future engine maps it to a real process. */
+/** A reserved execution slot. A real engine maps it to an OS process. */
 data class ProcessSlot(
     val id: String,
     val packageName: String,
     val userId: Int,
-    val token: String
+    val token: String,
+    val processName: String = ""
 )
 
-/**
- * Boundary between the engine facade and the process model.
- *
- * A real implementation can back this with a daemon service and per-app
- * processes without changing the public [io.reclone.engine.api.VirtualEngine] API.
- */
+/** Boundary between the engine facade and the process model. */
 interface ProcessAllocator {
     fun allocate(packageName: String, userId: Int): ProcessSlot?
     fun release(slotId: String): Boolean
     fun allocated(): List<ProcessSlot>
 }
 
-/** Foundation allocator: reserves in-memory slots but does not start processes. */
+/** Testable fallback: reserves in-memory slots without starting processes. */
 class InMemoryProcessAllocator : ProcessAllocator {
     private val lock = Any()
     private val slots = LinkedHashMap<String, ProcessSlot>()

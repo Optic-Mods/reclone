@@ -11,6 +11,9 @@ captures/
 # Vendored reference implementation (documentation only, never part of ReClone's build)
 reference/
 
+# Uploaded third-party source samples; ported code lives in app/src/main
+uploads/
+
 # OS files
 .DS_Store
 Thumbs.db
