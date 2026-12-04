@@ -29,6 +29,12 @@ public final class NativeCore {
     /** No exemption path worked; hidden reflection must be considered unreliable. */
     public static final int HIDDEN_API_UNAVAILABLE = 2;
 
+    /**
+     * The lift was never attempted because the native core is not loaded. Distinct from
+     * {@link #HIDDEN_API_UNAVAILABLE}, which means the exemption was attempted and refused.
+     */
+    public static final int HIDDEN_API_SKIPPED = 3;
+
     private static final boolean LOADED;
     private static final String LOAD_ERROR;
 
@@ -110,13 +116,20 @@ public final class NativeCore {
      */
     public static int prepareHiddenApi() {
         if (!LOADED) {
-            sHiddenApiStatus = HIDDEN_API_UNAVAILABLE;
+            // Reporting UNAVAILABLE here claimed the exemption had been attempted and refused. It
+            // never ran: the native core is not loaded. Say so, with the real cause attached, so a
+            // "degraded" log can never again be misread as "ART rejected the lift".
+            Log.w(TAG, "hidden-API exemption not attempted: native core unavailable"
+                    + (LOAD_ERROR.isEmpty() ? "" : " (" + LOAD_ERROR + ")"));
+            sHiddenApiStatus = HIDDEN_API_SKIPPED;
             return sHiddenApiStatus;
         }
         try {
             sHiddenApiStatus = nativeDisableHiddenApi();
         } catch (Throwable throwable) {
-            Log.w(TAG, "prepareHiddenApi() failed", throwable);
+            // The call could not run at all (for example the native method is not registered).
+            // That is not the same as ART refusing the exemption, so do not report it as such.
+            Log.w(TAG, "hidden-API exemption call failed to run", throwable);
             sHiddenApiStatus = HIDDEN_API_UNAVAILABLE;
         }
         return sHiddenApiStatus;
@@ -188,6 +201,9 @@ public final class NativeCore {
     /** @return the number of libc functions hooked; 0 means no storage isolation. */
     public static int installIoHooks() {
         if (!LOADED) {
+            // Silence here is why "storage isolation unavailable" had no explanation attached.
+            Log.w(TAG, "installIoHooks skipped: native core unavailable"
+                    + (LOAD_ERROR.isEmpty() ? "" : " (" + LOAD_ERROR + ")"));
             return 0;
         }
         try {
@@ -206,6 +222,9 @@ public final class NativeCore {
     /** @return 1 when {@code Runtime.nativeLoad} was redirected, 0 otherwise. */
     public static int installNativeLoadHook(String guestLibDir) {
         if (!LOADED || guestLibDir == null) {
+            Log.w(TAG, "installNativeLoadHook skipped: "
+                    + (!LOADED ? "native core unavailable"
+                    + (LOAD_ERROR.isEmpty() ? "" : " (" + LOAD_ERROR + ")") : "no guest lib dir"));
             return 0;
         }
         try {

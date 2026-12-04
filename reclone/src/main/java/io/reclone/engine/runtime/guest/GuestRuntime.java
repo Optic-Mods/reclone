@@ -142,7 +142,9 @@ public final class GuestRuntime implements GuestEnvironment {
         // the library is still loading. Everything after this line runs unrestricted.
         int hiddenApi = NativeCore.prepareHiddenApi();
         if (hiddenApi != NativeCore.HIDDEN_API_OK) {
-            Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)");
+            Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)"
+                    + " nativeAvailable=" + NativeCore.isAvailable()
+                    + (NativeCore.isAvailable() ? "" : " loadError=" + NativeCore.loadError()));
         }
         if (payload == null) {
             Log.w(TAG, "bootstrap without a payload");
