@@ -552,12 +552,12 @@ check_cpp_symbols() {
 
 check_readonly_apk() {
     printf '== Virtual APK loadability\n'
-    local installer="$ROOT/reclone/src/main/java/io/reclone/engine/install/VirtualPackageInstaller.kt"
+    local installer="$ROOT/reclone/src/main/java/io/reclone/engine/install/VirtualPackageInstaller.java"
     local runtime="$ROOT/reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java"
     local problems=0
     # ART refuses to open a dex from a writable file. Nothing catches that on the JVM, so the
     # invariant is enforced here instead of by a unit test.
-    if ! grep -q 'apkFile.setReadOnly()' "$installer"; then
+    if ! grep -q 'getApkFile().setReadOnly()' "$installer"; then
         printf 'FAIL  the installer must mark the copied APK read-only\n'
         problems=1
     fi

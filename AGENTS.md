@@ -25,6 +25,29 @@
   depend on `:virtual-components`; it addresses generated classes by name only
   (`VirtualComponentCatalog`), so there is no cycle.
 
+## UI stack (`:app`)
+
+- `:app` is **Jetpack Compose + Material 3 only**: no Fragments, no ViewBinding, no XML layouts
+  except `res/layout/activity_crash.xml`. That one layout and `CrashActivity` must stay framework
+  Views — they have to inflate when ReClone's own theme/libraries are part of the crash. Never
+  port them to Compose.
+- Compose compiler **1.5.14** is pinned in `app/build.gradle` and pairs with Kotlin **1.9.24**.
+  Changing either without the other breaks the Compose compile; there is no Kotlin 2.x plugin here.
+- Compose BOM `2024.09.03` (Compose UI 1.7.3, Material3 1.3.0) needs compileSdk 35 — already set.
+- `material-icons-extended` is deliberately absent (≈8 MB of classes, release has no minify).
+  Use `Icons.Filled.*` from material-icons-core, or add a small vector to `res/drawable`
+  (`ic_copy.xml` is one).
+- The XML theme keeps `materialSwitchStyle`/`switchStyle` plus the `styles.xml` switch style even
+  though the settings screen is Compose: `SettingsSwitchLayoutTest` asserts both, because any View
+  switch inflated under this theme would otherwise measure with null on/off text and crash.
+- App icons load through `AppIconCache` (LruCache + `Dispatchers.IO`). Never call
+  `PackageManager.getApplicationIcon` from composition or a bind; that was the old grid's jank.
+- One activity-scoped `AppViewModel` (StateFlow + a `SharedFlow` for snackbar messages) is passed
+  into `ReCloneNavHost`. Do not create per-destination ViewModels: each would re-subscribe the
+  engine callback.
+- Screens live in `ui/screens`, shared composables in `ui/components`, theme in `ui/theme`.
+  `AddAppActivity` must keep `EXTRA_PACKAGE_NAME` / `EXTRA_APK_URI` — `MainActivity` reads them.
+
 ## Pitfalls
 
 - `android.nonTransitiveRClass=true`: `:reclone` cannot reference `:virtual-components` `R`.

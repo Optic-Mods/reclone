@@ -165,6 +165,7 @@ private fun AppGrid(
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 88.dp),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Spacing.md,
             end = Spacing.md,

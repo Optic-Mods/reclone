@@ -97,6 +97,9 @@ dependencies {
     implementation project(':virtual-components')
 
     implementation 'androidx.core:core-ktx:1.13.1'
+    // AppCompat is referenced directly (SwitchCompatGuard, the AppCompat switch style), so it
+    // must not rely on arriving transitively through Material.
+    implementation 'androidx.appcompat:appcompat:1.7.0'
     // Material Components still supplies the XML theme the splash screen and the
     // framework-only crash screen resolve against.
     implementation 'com.google.android.material:material:1.12.0'
