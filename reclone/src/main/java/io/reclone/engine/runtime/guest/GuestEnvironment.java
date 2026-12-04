@@ -29,6 +29,15 @@ public interface GuestEnvironment {
     /** Activity info for a guest activity class, or {@code null} when it is not declared. */
     ActivityInfo activityInfoFor(String className);
 
+    /**
+     * Activity a bare launch resolves to, or {@code null} when the package declares none.
+     *
+     * <p>The host sends an empty activity when the user just tapped the app, so the rewrite needs
+     * an authoritative answer here: the APK's manifest intent filters are not readable through
+     * {@code getPackageArchiveInfo}, and guessing from the class name would open the wrong screen.
+     */
+    String launchActivityClassName();
+
     /** Theme applied to guest activities; 0 means "use the guest Application's theme". */
     int themeResource();
 

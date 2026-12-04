@@ -54,6 +54,9 @@ public class LaunchActivity extends Activity {
 
     private static final long LAUNCH_TIMEOUT_MS = 25_000L;
 
+    /** Bounded wait for the guest runtime; the launch timeout still owns the user-visible error. */
+    private static final long RUNTIME_READY_TIMEOUT_MS = 15_000L;
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean finished = new AtomicBoolean(false);
@@ -127,6 +130,13 @@ public class LaunchActivity extends Activity {
                     return;
                 }
                 coordinator.prepare(packageName, userId);
+                // Opening the proxy before the guest runtime is up loses a race inside the guest:
+                // the rewrite is a no-op until bootstrap finishes and the slot is not registered
+                // yet, so the activity either cannot start or finishes instantly.
+                if (!coordinator.awaitRuntimeReady(
+                        packageName, userId, RUNTIME_READY_TIMEOUT_MS)) {
+                    Log.w(TAG, "guest runtime not ready for " + packageName + "; opening anyway");
+                }
                 post(this::openGuestActivity);
             } catch (Throwable error) {
                 Log.w(TAG, "launch failed for " + packageName, error);

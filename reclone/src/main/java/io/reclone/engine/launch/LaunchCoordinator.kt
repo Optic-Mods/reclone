@@ -87,6 +87,39 @@ class LaunchCoordinator(
         return info
     }
 
+    /**
+     * Waits until the guest process has bootstrapped its runtime.
+     *
+     * <p>The proxy activity must not be started before this. The launch rewrite runs inside the
+     * guest process and is a no-op while the runtime is down, and the slot is not registered with
+     * the host yet either, so starting early either fails outright or produces an activity that
+     * finishes instantly.
+     *
+     * @return {@code true} when the runtime is up; {@code false} on failure, cancellation or
+     *         timeout, in which case the caller still opens the activity so it can report why
+     */
+    fun awaitRuntimeReady(packageName: String, userId: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val session = sessions.findForPackage(packageName, userId) ?: return false
+            when (session.stage) {
+                LaunchStage.FAILED, LaunchStage.CANCELLED -> return false
+                LaunchStage.PREPARING_RUNTIME,
+                LaunchStage.STARTING_ACTIVITY,
+                LaunchStage.RUNNING -> return true
+                else -> Unit
+            }
+            try {
+                Thread.sleep(READY_POLL_MS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        Log.w(TAG, "guest runtime did not report ready within ${timeoutMs}ms")
+        return false
+    }
+
     /** Guest attached: its runtime is being prepared before the activity is created. */
     fun onGuestAttached(info: GuestProcessInfo) {
         val session = sessions.findForPackage(info.packageName, info.userId) ?: return
@@ -214,6 +247,9 @@ class LaunchCoordinator(
         const val TAG = "ReCloneLaunch"
         const val STALE_TIMEOUT_MS = 30_000L
         const val TERMINAL_RETENTION_MS = 60_000L
+
+        /** How often {@link awaitRuntimeReady} re-reads the session stage. */
+        const val READY_POLL_MS = 50L
 
         /** Exposed for diagnostics: how many guest processes this build can run at once. */
         val poolSize: Int get() = VirtualComponentCatalog.slotCount

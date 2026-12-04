@@ -15,9 +15,15 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.Enumeration;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -71,6 +77,7 @@ public final class GuestRuntime implements GuestEnvironment {
     private final Map<String, ActivityInfo> activities;
     private final ApplicationInfo applicationInfo;
     private final String proxyActivityClassName;
+    private final String launchActivityName;
     private final GuestContext context;
 
     private Application application;
@@ -87,6 +94,7 @@ public final class GuestRuntime implements GuestEnvironment {
                          Resources resources,
                          Map<String, ActivityInfo> activities,
                          ApplicationInfo applicationInfo,
+                         String launchActivityName,
                          GuestContext context) {
         this.packageName = packageName;
         this.userId = userId;
@@ -99,6 +107,7 @@ public final class GuestRuntime implements GuestEnvironment {
         this.resources = resources;
         this.activities = activities;
         this.applicationInfo = applicationInfo;
+        this.launchActivityName = launchActivityName;
         this.context = context;
         this.proxyActivityClassName = VirtualComponentCatalog.INSTANCE.activityClassName(slot);
     }
@@ -150,13 +159,21 @@ public final class GuestRuntime implements GuestEnvironment {
         seedPermissions(payload);
 
         try {
-            File dataDir = new File(new File(hostContext.getFilesDir(), "virtual"), userId + "/" + packageName);
-            File filesDir = new File(dataDir, "data");
-            File libDir = new File(dataDir, "lib");
-            File externalDir = new File(dataDir, "external");
+            // Derive from the installed package directory rather than a separate tree: the
+            // installer writes base.apk and the extracted native libraries side by side, so the
+            // guest must look for them exactly where they were installed.
+            File baseDir = new File(apkPath).getParentFile();
+            if (baseDir == null) {
+                Log.w(TAG, "virtual APK has no parent directory: " + apkPath);
+                return null;
+            }
+            File filesDir = new File(baseDir, "data");
+            File libDir = new File(baseDir, "lib");
+            File externalDir = new File(baseDir, "external");
             filesDir.mkdirs();
             libDir.mkdirs();
             externalDir.mkdirs();
+            ensureNativeLibraries(apkPath, libDir);
 
             applyNativeIsolation(hostContext, packageName, apkPath, filesDir, libDir, externalDir);
 
@@ -170,7 +187,10 @@ public final class GuestRuntime implements GuestEnvironment {
                 return null;
             }
 
-            ClassLoader classLoader = new PathClassLoader(apkPath,
+            // The library search path is what lets the guest's own .so files resolve. Without it
+            // System.loadLibrary falls back to the host's nativeLibraryDir and every app that
+            // ships native code dies with UnsatisfiedLinkError (libc++_shared.so, MMKV, ...).
+            ClassLoader classLoader = new PathClassLoader(apkPath, libDir.getAbsolutePath(),
                     GuestRuntime.class.getClassLoader());
             Resources resources = buildResources(hostContext, apkPath);
 
@@ -203,7 +223,9 @@ public final class GuestRuntime implements GuestEnvironment {
 
             GuestRuntime runtime = new GuestRuntime(packageName, userId, slot, apkPath, filesDir,
                     externalDir, libDir, classLoader, resources, Collections.unmodifiableMap(activities),
-                    applicationInfo, guestContext);
+                    applicationInfo,
+                    payload.getStringExtra(GuestProcessContract.EXTRA_MAIN_ACTIVITY),
+                    guestContext);
 
             GuestEnvironment.Holder.set(runtime);
             // Published before hooks install: AppOpsHook resolves the guest context through
@@ -330,6 +352,61 @@ public final class GuestRuntime implements GuestEnvironment {
         }
     }
 
+    /**
+     * Extracts the APK's native libraries when the install left none behind.
+     *
+     * <p>An app installed by an earlier build has an empty lib directory, and its native code then
+     * dies with {@code UnsatisfiedLinkError}. Re-extracting here means such an app starts working
+     * on its next launch instead of staying broken until the user re-adds it.
+     */
+    private static void ensureNativeLibraries(String apkPath, File libDir) {
+        String[] existing = libDir.list();
+        if (existing != null && existing.length > 0) {
+            return;
+        }
+        try (ZipFile zip = new ZipFile(apkPath)) {
+            // Prefer the device's own ABI order, mirroring how the platform loader picks a library.
+            for (String abi : Build.SUPPORTED_ABIS) {
+                if (extractAbi(zip, abi, libDir) > 0) {
+                    Log.i(TAG, "extracted native libraries for " + abi);
+                    return;
+                }
+            }
+        } catch (Throwable error) {
+            // A pure-Java app needs nothing here; one that does reports the missing library itself.
+            Log.w(TAG, "could not extract native libraries from " + apkPath, error);
+        }
+    }
+
+    /** @return how many libraries of {@code abi} were written */
+    private static int extractAbi(ZipFile zip, String abi, File libDir) throws IOException {
+        int written = 0;
+        String prefix = "lib/" + abi + "/";
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            String name = entry.getName();
+            if (entry.isDirectory() || !name.startsWith(prefix) || !name.endsWith(".so")) {
+                continue;
+            }
+            String fileName = name.substring(prefix.length());
+            if (fileName.indexOf('/') >= 0) {
+                // A nested entry could point outside the lib directory; only plain names are kept.
+                continue;
+            }
+            try (InputStream input = zip.getInputStream(entry);
+                 OutputStream output = new FileOutputStream(new File(libDir, fileName))) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = input.read(buffer)) > 0) {
+                    output.write(buffer, 0, read);
+                }
+            }
+            written++;
+        }
+        return written;
+    }
+
     private static Resources buildResources(Context hostContext, String apkPath) throws Exception {
         AssetManager assets = AssetManager.class.getDeclaredConstructor().newInstance();
         Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
@@ -393,6 +470,24 @@ public final class GuestRuntime implements GuestEnvironment {
     @Override
     public boolean isReady() {
         return ready;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Falls back to a declared activity when the installer could not identify a launch entry
+     * point, so a bare tap still opens something rather than failing the rewrite.
+     */
+    @Override
+    public String launchActivityClassName() {
+        if (launchActivityName != null && !launchActivityName.isEmpty()
+                && activities.containsKey(launchActivityName)) {
+            return launchActivityName;
+        }
+        for (String name : activities.keySet()) {
+            return name;
+        }
+        return null;
     }
 
     @Override

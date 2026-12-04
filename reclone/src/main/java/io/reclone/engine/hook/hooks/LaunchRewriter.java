@@ -128,8 +128,12 @@ public final class LaunchRewriter {
             return null;
         }
         String activityClass = VirtualLaunchExtras.guestActivity(source);
-        if (activityClass == null) {
-            Log.w(TAG, "proxy intent without a guest activity");
+        if (activityClass == null || activityClass.isEmpty()) {
+            // An empty extra means "the app's own launch activity", which only the guest knows.
+            activityClass = environment.launchActivityClassName();
+        }
+        if (activityClass == null || activityClass.isEmpty()) {
+            Log.w(TAG, "proxy intent without a guest activity, and the package declares none");
             return null;
         }
         Intent replacement = new Intent(source);

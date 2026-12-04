@@ -157,6 +157,15 @@ class VirtualPackageInstaller(private val context: Context) {
             return InstallOutcome(false, message = "APK copy could not be verified")
         }
 
+        // Native code has to exist as a real file: System.loadLibrary cannot read inside an APK,
+        // and the guest class loader gets this directory as its library search path. A failure is
+        // not fatal - a pure-Java app needs nothing, and an app that does need it reports the
+        // missing library itself instead of being rejected at install time.
+        if (abi is AbiSupport.AbiVerdict.Supported) {
+            val extracted = extractNativeLibraries(layout, abi.abi)
+            Log.i(TAG, "extracted $extracted native libraries for $abi.abi")
+        }
+
         val app = VirtualAppInfo(
             packageName = packageName,
             label = metadata.label,
@@ -170,6 +179,39 @@ class VirtualPackageInstaller(private val context: Context) {
         )
         Log.i(TAG, "prepared $packageName (${app.mainActivity}) at ${app.virtualApkPath}")
         return InstallOutcome(true, app, "Added to ReClone")
+    }
+
+    /**
+     * Copies {@code lib/<abi>/*.so} out of the installed APK into the package's lib directory.
+     *
+     * @return how many libraries were written
+     */
+    private fun extractNativeLibraries(layout: VirtualPackageLayout, abi: String): Int {
+        var written = 0
+        val prefix = "lib/$abi/"
+        try {
+            ZipFile(layout.apkFile).use { zip ->
+                for (entry in zip.entries()) {
+                    val name = entry.name
+                    if (entry.isDirectory || !name.startsWith(prefix) || !name.endsWith(".so")) {
+                        continue
+                    }
+                    val target = File(layout.libDir, name.substring(prefix.length))
+                    // Only a plain file name is taken from the archive, so a crafted entry such as
+                    // lib/arm64-v8a/../../x.so cannot be written outside the lib directory.
+                    if (target.parentFile != layout.libDir) {
+                        continue
+                    }
+                    zip.getInputStream(entry).use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    }
+                    written++
+                }
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "could not extract native libraries for $abi", error)
+        }
+        return written
     }
 
     private fun launcherComponentForInstalledPackage(packageName: String): String = try {
