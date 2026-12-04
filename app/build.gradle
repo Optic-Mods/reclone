@@ -3,6 +3,22 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Both build types are signed with the upload key in signing.properties.
+// The material stays optional so a clone without it still configures, and the
+// variants then fall back to Android's default debug keystore / unsigned release.
+def signingProperties = new Properties()
+def signingPropertiesFile = rootProject.file('signing.properties')
+if (signingPropertiesFile.exists()) {
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+}
+def uploadStoreFile = signingProperties.storeFile
+        ? rootProject.file(signingProperties.storeFile.toString())
+        : null
+def canSign = uploadStoreFile?.exists() &&
+        signingProperties.storePassword &&
+        signingProperties.keyAlias &&
+        signingProperties.keyPassword
+
 android {
     namespace 'io.reclone.app'
     compileSdk rootProject.ext.compileSdkVersion
@@ -17,10 +33,32 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
+    signingConfigs {
+        if (canSign) {
+            upload {
+                storeFile uploadStoreFile
+                storePassword signingProperties.storePassword
+                keyAlias signingProperties.keyAlias
+                keyPassword signingProperties.keyPassword
+            }
+        }
+    }
+
+    // Resolved once so both build types share the exact same signing config.
+    def uploadSigning = canSign ? signingConfigs.findByName('upload') : null
+
     buildTypes {
+        debug {
+            if (uploadSigning != null) {
+                signingConfig uploadSigning
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (uploadSigning != null) {
+                signingConfig uploadSigning
+            }
         }
     }
 
