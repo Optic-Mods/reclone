@@ -1,0 +1,10 @@
+<!-- Merge into app/src/main/AndroidManifest.xml. The :crash process is the core of the design:
+     a crash in attachBaseContext unwinds the host's main looper, so an activity in that process
+     would be scheduled onto a dead looper and never created; :crash starts with a healthy main
+     thread. Framework theme, because the app's own theme may be part of what just failed. -->
+<activity
+    android:name="io.virtualapp.crash.CrashActivity"
+    android:process=":crash"
+    android:exported="false"
+    android:excludeFromRecents="true"
+    android:theme="@android:style/Theme.Material.Light.NoActionBar" />

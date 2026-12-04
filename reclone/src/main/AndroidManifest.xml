@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Engine-owned components. Nothing here is exported to other apps.
+    The service/provider classes are placeholders: see EngineComponents.kt for
+    the isolation work that still needs to be implemented.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <service
+            android:name=".runtime.VirtualEngineService"
+            android:exported="false" />
+
+        <provider
+            android:name=".runtime.VirtualEngineProvider"
+            android:authorities="io.reclone.engine.provider"
+            android:exported="false" />
+    </application>
+
+</manifest>

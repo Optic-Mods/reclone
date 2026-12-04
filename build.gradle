@@ -1,0 +1,18 @@
+// Root build configuration for ReClone.
+// Plugin versions are pinned here so both modules use the same toolchain.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+    id 'com.android.library' version '8.5.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+}
+
+ext {
+    // minSdk 28 is the lowest supported Android release; the engine must not
+    // hard-code behaviour for any single API level above it.
+    minSdkVersion = 28
+    compileSdkVersion = 35
+    targetSdkVersion = 35
+    javaVersion = JavaVersion.VERSION_17
+    versionCodeValue = 1
+    versionNameValue = '0.1.0'
+}

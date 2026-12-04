@@ -1,0 +1,16 @@
+# Local Android SDK / IDE state
+local.properties
+.idea/
+*.iml
+.gradle/
+build/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Vendored reference implementation (documentation only, never part of ReClone's build)
+reference/
+
+# OS files
+.DS_Store
+Thumbs.db
