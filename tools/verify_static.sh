@@ -550,6 +550,29 @@ check_cpp_symbols() {
     if [ $? -eq 0 ]; then pass; else fail 'native code uses an undeclared identifier'; fi
 }
 
+check_readonly_apk() {
+    printf '== Virtual APK loadability\n'
+    local installer="$ROOT/reclone/src/main/java/io/reclone/engine/install/VirtualPackageInstaller.kt"
+    local runtime="$ROOT/reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java"
+    local problems=0
+    # ART refuses to open a dex from a writable file. Nothing catches that on the JVM, so the
+    # invariant is enforced here instead of by a unit test.
+    if ! grep -q 'apkFile.setReadOnly()' "$installer"; then
+        printf 'FAIL  the installer must mark the copied APK read-only\n'
+        problems=1
+    fi
+    if ! grep -q 'setReadOnly()' "$runtime"; then
+        printf 'FAIL  the guest must repair a writable APK before loading it\n'
+        problems=1
+    fi
+    if [ $problems -eq 0 ]; then
+        printf '      APK is read-only before the guest loader opens it\n'
+        pass
+    else
+        fail 'the virtual APK can reach the guest loader writable'
+    fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -557,6 +580,7 @@ check_aidl
 check_virtual_components
 check_native
 check_cpp_symbols
+check_readonly_apk
 check_sources
 check_permissions
 

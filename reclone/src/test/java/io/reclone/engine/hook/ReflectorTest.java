@@ -1,10 +1,11 @@
 package io.reclone.engine.hook;
 
-import org.junit.Assert.assertEquals;
-import org.junit.Assert.assertNotNull;
-import org.junit.Assert.assertNull;
-import org.junit.Assert.assertThrows;
-import org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -21,7 +22,7 @@ import java.lang.reflect.Method;
 public class ReflectorTest {
 
     @SuppressWarnings("unused")
-    private static final class Parent {
+    private static class Parent {
         private String parentField = "parent";
         private String secret() {
             return "secret";
@@ -47,7 +48,7 @@ public class ReflectorTest {
     }
 
     @Test
-    public void findFieldWalksSuperclasses() {
+    public void findFieldWalksSuperclasses() throws Exception {
         Field field = Reflector.findField(Child.class, "parentField");
         assertNotNull(field);
         assertEquals("parentField", field.getName());
@@ -70,9 +71,12 @@ public class ReflectorTest {
     @Test
     public void callUnwrapsInvocationTargetException() {
         Child child = new Child();
-        IllegalStateException error = assertThrows(IllegalStateException.class,
+        // call() keeps its checked contract: the target's own failure arrives as the cause of a
+        // ReflectiveOperationException rather than as the InvocationTargetException wrapper.
+        ReflectiveOperationException error = assertThrows(ReflectiveOperationException.class,
                 () -> Reflector.call(child, "fail"));
-        assertEquals("boom", error.getMessage());
+        assertNotNull(error.getCause());
+        assertEquals("boom", error.getCause().getMessage());
     }
 
     @Test
@@ -81,14 +85,14 @@ public class ReflectorTest {
     }
 
     @Test
-    public void findMethodByCountResolvesOverload() {
+    public void findMethodByCountResolvesOverload() throws Exception {
         Method method = Reflector.findMethodByCount(Child.class, "echo", 1);
         assertNotNull(method);
         assertEquals(1, method.getParameterCount());
     }
 
     @Test
-    public void newInstanceUsesNoArgConstructor() {
+    public void newInstanceUsesNoArgConstructor() throws Exception {
         Object instance = Reflector.newInstance(Child.class);
         assertTrue(instance instanceof Child);
     }

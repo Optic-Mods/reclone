@@ -160,6 +160,16 @@ public final class GuestRuntime implements GuestEnvironment {
 
             applyNativeIsolation(hostContext, packageName, apkPath, filesDir, libDir, externalDir);
 
+            // ART refuses to open a dex from a writable file. The installer already marks the copy
+            // read-only, but apps installed by an earlier build still have a writable one on disk,
+            // so repair it here rather than failing with a SecurityException from the loader.
+            File apkFile = new File(apkPath);
+            if (apkFile.canWrite() && !apkFile.setReadOnly()) {
+                Log.w(TAG, "virtual APK is writable and could not be made read-only: " + apkPath
+                        + "; reinstall the app to repair it");
+                return null;
+            }
+
             ClassLoader classLoader = new PathClassLoader(apkPath,
                     GuestRuntime.class.getClassLoader());
             Resources resources = buildResources(hostContext, apkPath);

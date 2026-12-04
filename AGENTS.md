@@ -8,7 +8,9 @@
   (XML well-formedness, resource references, AIDL declarations, generated component consistency).
 - The real compile/test gate is CI (`.github/workflows/android.yml`): `./gradlew testDebugUnitTest`
   and `:app:assembleDebug`. Reports must never claim a local build succeeded.
-- Toolchain is fixed: AGP 8.5.2, Gradle 8.7, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
+- Toolchain is fixed: AGP 8.7.3, Gradle 8.9, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
+  AGP 8.7+ is required: older AGP parses SDK XML only up to v3 while the newer command-line tools
+  that install the SDK write v4, which makes every CMake configure print CXX5304.
 
 ## Module layout
 

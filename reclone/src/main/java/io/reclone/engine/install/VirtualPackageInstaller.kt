@@ -140,6 +140,12 @@ class VirtualPackageInstaller(private val context: Context) {
             layout.deleteRecursively()
             return InstallOutcome(false, message = "Could not copy APK: ${error.message}")
         }
+        // ART refuses to load a dex from a writable file (an injection guard), so the copy must be
+        // read-only before the guest class loader can open it. Removing it later still works:
+        // deleting a file needs write permission on its directory, not on the file itself.
+        if (!layout.apkFile.setReadOnly()) {
+            Log.w(TAG, "could not make ${layout.apkFile} read-only; the guest may refuse to load it")
+        }
         if (!layout.isInstalled()) {
             layout.deleteRecursively()
             return InstallOutcome(false, message = "APK copy is empty")
