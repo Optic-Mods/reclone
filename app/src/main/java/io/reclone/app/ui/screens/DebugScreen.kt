@@ -24,10 +24,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
@@ -53,11 +51,12 @@ import io.reclone.app.ui.theme.Spacing
 @Composable
 fun DebugScreen(viewModel: AppViewModel) {
     val context = LocalContext.current
-    var log by remember { mutableStateOf(viewModel.diagnostics()) }
+    val log by viewModel.diagnostics.collectAsState()
     val scrollState = rememberScrollState()
 
+    // The engine streams every line into the ViewModel; resuming only re-syncs a missed hand-off.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        log = viewModel.diagnostics()
+        viewModel.refreshDiagnostics()
     }
 
     // Newest entries are at the bottom; wait one frame so maxValue reflects the new text.
@@ -123,16 +122,13 @@ fun DebugScreen(viewModel: AppViewModel) {
             DebugAction(
                 icon = rememberVectorPainter(Icons.Filled.Refresh),
                 label = stringResource(R.string.debug_refresh),
-                onClick = { log = viewModel.diagnostics() },
+                onClick = { viewModel.refreshDiagnostics() },
                 modifier = Modifier.weight(1f)
             )
             DebugAction(
                 icon = rememberVectorPainter(Icons.Filled.Clear),
                 label = stringResource(R.string.debug_clear),
-                onClick = {
-                    viewModel.clearDiagnostics()
-                    log = viewModel.diagnostics()
-                },
+                onClick = { viewModel.clearDiagnostics() },
                 modifier = Modifier.weight(1f)
             )
         }

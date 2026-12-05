@@ -20,7 +20,7 @@ plugins {
  * tracked sources stay untouched and the merger does the work.
  */
 
-def slotCount = (rootProject.findProperty('virtualSlotCount') ?: '4').toString().toInteger()
+def slotCount = (rootProject.findProperty('virtualSlotCount') ?: '24').toString().toInteger()
 
 def generatedRoot = new File(layout.buildDirectory.get().asFile, 'generated/virtualComponents')
 def generatedJavaDir = new File(generatedRoot, 'java')

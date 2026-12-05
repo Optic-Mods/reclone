@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import io.reclone.app.data.AppRepository
 import io.reclone.engine.ReClone
+import io.reclone.engine.api.DiagnosticsObserver
 import io.reclone.engine.api.EngineConfiguration
 import io.reclone.engine.api.EngineInfo
 import io.reclone.engine.api.VirtualAppInfo
@@ -47,6 +48,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val diagnosticsBuffer = StringBuilder()
+
+    private val _diagnostics = MutableStateFlow("")
+
+    /**
+     * The engine log as text, newest last.
+     *
+     * Fed by [DiagnosticsObserver] instead of being re-read on a timer: the previous version
+     * re-read the whole log every frame, and the log itself was a file that survived process
+     * death, so the Debug tab could show lines from a session that had already ended.
+     */
+    val diagnostics: StateFlow<String> = _diagnostics.asStateFlow()
+
+    private var diagnosticsHandle: AutoCloseable? = null
+
+    private val diagnosticsObserver = object : DiagnosticsObserver {
+        override fun onSnapshot(lines: List<String>) {
+            synchronized(diagnosticsBuffer) {
+                diagnosticsBuffer.setLength(0)
+                lines.forEach { diagnosticsBuffer.append(it).append('\n') }
+                _diagnostics.value = diagnosticsBuffer.toString()
+            }
+        }
+
+        override fun onLine(line: String) {
+            synchronized(diagnosticsBuffer) {
+                diagnosticsBuffer.append(line).append('\n')
+                trimDiagnostics()
+                _diagnostics.value = diagnosticsBuffer.toString()
+            }
+        }
+    }
+
     private val callback = object : VirtualEngineCallback {
         // Called from whichever thread the engine changes state on; StateFlow.update is safe.
         override fun onAppsChanged() = refresh()
@@ -58,11 +92,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         ReClone.engine().addCallback(callback)
+        diagnosticsHandle = repository.observeDiagnostics(diagnosticsObserver)
         refresh()
     }
 
     override fun onCleared() {
         ReClone.engine().removeCallback(callback)
+        diagnosticsHandle?.close()
+        diagnosticsHandle = null
         super.onCleared()
     }
 
@@ -133,11 +170,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _messages.tryEmit("Setting saved; restart ReClone to apply it")
     }
 
-    /** Engine + guest-process log text for the Debug tab. */
-    fun diagnostics(): String = try {
-        repository.diagnostics()
-    } catch (error: Throwable) {
-        "Diagnostics could not be read: $error"
+    /** Re-reads the buffer; the stream keeps it live, this only covers a missed hand-off. */
+    fun refreshDiagnostics() {
+        val text = try {
+            repository.diagnostics()
+        } catch (error: Throwable) {
+            "Diagnostics could not be read: $error"
+        }
+        synchronized(diagnosticsBuffer) {
+            diagnosticsBuffer.setLength(0)
+            diagnosticsBuffer.append(text)
+            _diagnostics.value = diagnosticsBuffer.toString()
+        }
     }
 
     fun clearDiagnostics() {
@@ -149,8 +193,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _messages.tryEmit(if (cleared) "Log cleared" else "Log could not be cleared")
     }
 
+    /**
+     * Keeps the buffer bounded. The engine already rings its own buffer; this one can be larger
+     * because it only exists while the UI observes it, but it must not grow without limit when
+     * a chatty app logs for hours.
+     */
+    private fun trimDiagnostics() {
+        if (diagnosticsBuffer.length <= MAX_DIAGNOSTICS_CHARS) return
+        // Drop the oldest half at a line boundary so the cost is amortised, not paid per line.
+        val cutoff = diagnosticsBuffer.indexOf(
+            "\n",
+            diagnosticsBuffer.length - MAX_DIAGNOSTICS_CHARS / 2
+        )
+        if (cutoff > 0) diagnosticsBuffer.delete(0, cutoff + 1)
+    }
+
     /** One-shot feedback for the snackbar host (copy/share results and similar). */
     fun notify(message: String) {
         _messages.tryEmit(message)
+    }
+
+    private companion object {
+        /** ~500 KB of text, roughly the engine's own 4000-line ring once formatted. */
+        const val MAX_DIAGNOSTICS_CHARS = 512 * 1024
     }
 }

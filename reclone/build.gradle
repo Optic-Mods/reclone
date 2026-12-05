@@ -10,7 +10,7 @@ android {
     // Single source of truth for the guest process pool size. The same property is read by
     // :virtual-components, which generates one component set per slot, so the engine and the
     // manifest can never disagree about how many :guestN processes exist.
-    def virtualSlotCount = (rootProject.findProperty('virtualSlotCount') ?: '4').toString().toInteger()
+    def virtualSlotCount = (rootProject.findProperty('virtualSlotCount') ?: '24').toString().toInteger()
 
     defaultConfig {
         minSdk rootProject.ext.minSdkVersion

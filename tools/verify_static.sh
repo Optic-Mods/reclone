@@ -244,46 +244,99 @@ if not manifest_match or not java_match:
 
 manifest = os.path.join(module, 'build', 'generated', 'virtualComponents', 'AndroidManifest.xml')
 java_dir = os.path.join(module, 'build', 'generated', 'virtualComponents', 'java', 'io',
-                        'reclone', 'engine', 'components', 'stub')
+                        'reclone', 'virtual', 'components')
 if not (os.path.isfile(manifest) and os.path.isdir(java_dir)):
     # Generation runs at configuration time in Gradle; outside Gradle we only assert the wiring.
     print('      generated output not present (Gradle not run); wiring verified')
     sys.exit(0)
 
+problems = []
 ns = '{http://schemas.android.com/apk/res/android}'
 tree = ET.parse(manifest)
 declared = {}
+by_type = {}
 for tag in ('activity', 'service', 'provider', 'receiver'):
     for node in tree.getroot().iter(tag):
         name = node.attrib.get(ns + 'name')
         if name:
-            declared[name.rsplit('.', 1)[-1]] = node
+            short = name.rsplit('.', 1)[-1]
+            declared[short] = node
+            by_type.setdefault(tag, []).append(short)
 
 implemented = {name[:-5] for name in os.listdir(java_dir) if name.endswith('.java')}
 missing = sorted(set(declared) - implemented)
 extra = sorted(implemented - set(declared))
 
 for name in missing:
-    print('FAIL  declared in manifest but not generated: %s' % name)
+    problems.append('declared in manifest but not generated: %s' % name)
 for name in extra:
-    print('FAIL  generated but not declared in manifest: %s' % name)
+    problems.append('generated but not declared in manifest: %s' % name)
+
+# One pool per component type. The engine addresses a slot's proxies by name
+# (GuestProxyActivity<N> and friends), so a type that is short of slots is a
+# ClassNotFoundException waiting for the slot that is missing.
+MIN_SLOTS = 20
+prefixes = {'activity': 'GuestProxyActivity', 'service': 'GuestProxyService',
+            'provider': 'GuestProxyProvider', 'receiver': 'GuestProxyReceiver'}
+slots = set()
+for tag, prefix in prefixes.items():
+    names = by_type.get(tag, [])
+    if len(names) < MIN_SLOTS:
+        problems.append('only %d %s component(s); at least %d slots are required'
+                        % (len(names), tag, MIN_SLOTS))
+    for name in names:
+        index = name[len(prefix):]
+        if not name.startswith(prefix) or not index.isdigit():
+            problems.append('%s does not follow the %s<N> naming the catalog addresses'
+                            % (name, prefix))
+            continue
+        slots.add(int(index))
+
+for index in sorted(slots):
+    for tag, prefix in prefixes.items():
+        if '%s%d' % (prefix, index) not in declared:
+            problems.append('slot %d has no %s (%s%d)' % (index, tag, prefix, index))
+
+if sorted(slots) != list(range(len(slots))):
+    problems.append('slot indexes are not contiguous: %s' % sorted(slots))
+
+sizes = {tag: len(by_type.get(tag, [])) for tag in prefixes}
+if len(set(sizes.values())) > 1:
+    problems.append('component types have different pool sizes: %s' % sizes)
+
+# The engine reads its pool size from the same Gradle property, and BuildConfig carries it into
+# VirtualComponentCatalog.slotCount. A mismatch means the engine will ask for a proxy that was
+# never generated, so it is checked here rather than discovered on a device.
+properties = os.path.join(os.path.dirname(module), 'gradle.properties')
+if os.path.isfile(properties):
+    match = re.search(r'^virtualSlotCount\s*=\s*(\d+)',
+                      open(properties, encoding='utf-8').read(), re.M)
+    if match and int(match.group(1)) != len(slots):
+        problems.append('generated %d slots but gradle.properties says virtualSlotCount=%s'
+                        % (len(slots), match.group(1)))
 
 processes = set()
 for name, node in declared.items():
     process = node.attrib.get(ns + 'process')
     if not process:
-        print('FAIL  %s has no android:process; virtual apps would run in the host process' % name)
+        problems.append('%s has no android:process; virtual apps would run in the host process'
+                        % name)
     else:
         processes.add(process)
     exported = node.attrib.get(ns + 'exported')
     if exported != 'false':
-        print('FAIL  %s must be android:exported="false"' % name)
+        problems.append('%s must be android:exported="false"' % name)
 
 if not declared:
     print('FAIL  generated manifest declares no components')
     sys.exit(1)
-print('      %d components, %d guest processes' % (len(declared), len(processes)))
-sys.exit(1 if (missing or extra) else 0)
+
+for problem in problems:
+    print('FAIL  ' + problem)
+if not problems:
+    print('      %d components, %d guest processes, %d slots per type'
+          % (len(declared), len(processes), len(slots)))
+sys.exit(1 if problems else 0)
 PY
     if [ $? -eq 0 ]; then pass; else fail 'generated components out of sync with manifest'; fi
 }
@@ -418,15 +471,27 @@ if not problems:
     declared = re.findall(
         r'native\s+[A-Za-z0-9_.<>\[\]]+\s+([A-Za-z0-9_]+)\s*\([^;]*\)\s*;', java)
     registered = set(re.findall(r'\{"([A-Za-z0-9_]+)"\s*,', jni))
+    # Natives bound by their conventional symbol name instead of the RegisterNatives table.
+    # nativeRegisterNatives itself has to be one of them: it is what performs the registration.
+    symbol_bound = set(re.findall(
+        r'Java_io_reclone_engine_nativebridge_NativeCore_([A-Za-z0-9_]+)\s*\(', jni))
     for name in declared:
-        if name not in registered:
+        if name not in registered and name not in symbol_bound:
             problems.append('native method %s has no JNI registration in JniBridge.cpp' % name)
-    for name in registered:
+    for name in registered | symbol_bound:
         if name not in declared:
-            problems.append('JNI registration %s has no native declaration in NativeCore.java' % name)
+            problems.append('JNI binding %s has no native declaration in NativeCore.java' % name)
 
     if 'JNI_OnLoad' not in jni:
         problems.append('JniBridge.cpp has no JNI_OnLoad')
+    else:
+        # JNI_OnLoad must always accept the library. Returning JNI_ERR makes ART reject the whole
+        # .so ("UnsatisfiedLinkError: JNI_ERR returned from JNI_OnLoad in .../libreclone.so"), which
+        # took the hidden-API exemption, the libc IO hooks and the nativeLoad redirect down
+        # together. Registration is a separate step whose result NativeCore reports.
+        onload = re.search(r'JNI_OnLoad\s*\(\s*JavaVM[^)]*\)\s*\{(.*?)\n\}', jni, re.DOTALL)
+        if onload and 'JNI_ERR' in onload.group(1):
+            problems.append('JNI_OnLoad can return JNI_ERR, which rejects the whole library')
 
     load = re.search(r'System\.loadLibrary\("([A-Za-z0-9_]+)"\)', java)
     if not load:

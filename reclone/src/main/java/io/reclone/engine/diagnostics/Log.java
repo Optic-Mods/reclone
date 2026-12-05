@@ -2,30 +2,21 @@ package io.reclone.engine.diagnostics;
 
 import android.content.Context;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.RandomAccessFile;
-import java.nio.charset.Charset;
-import java.text.SimpleDateFormat;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * File-backed drop-in for {@code android.util.Log}.
+ * In-memory drop-in for {@code android.util.Log}.
  *
  * <p>Engine code imports this class instead of {@code android.util.Log}, so every existing log
- * call — including the ones inside catch blocks — is written to a file the host can read and
- * share. Nothing else changes at the call site.
+ * call — including the ones inside catch blocks — reaches the Debug tab. Nothing changes at the
+ * call site.
  *
- * <p>Each process writes its own file. Guest processes ({@code :guestN}) are separate processes
- * with the same UID, so they can append to the same directory; {@link #readAll} merges every file
- * back into one timeline ordered by the timestamp each line carries. That is how the host sees
- * guest logs without adb.
+ * <p><b>No files.</b> Lines live in a bounded {@link LogStore} owned by the host process, so the
+ * Debug tab can never show entries left over from a previous app session, and a crash cannot
+ * leave a half-written log behind. Guest processes ({@code :guestN}) cannot see that store
+ * directly, so they stream their lines over a loopback {@link LogChannel} to the host, which
+ * merges them into one timeline in arrival order.
  *
  * <p>Deliberately contains <b>no</b> uncaught-exception handler: installing one would replace the
  * handler a virtualized app sets for itself and break its own crash reporting. Failures are
@@ -40,25 +31,28 @@ public final class Log {
     public static final int ERROR = 6;
 
     private static final String TAG = "ReCloneLog";
-    private static final Charset UTF8 = Charset.forName("UTF-8");
-    private static final long MAX_FILE_BYTES = 1024L * 1024L;
     private static final int MAX_READ_LINES = 4000;
-    private static final int TAIL_BYTES = 512 * 1024;
 
     private static final Object LOCK = new Object();
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
 
-    private static volatile File sDirectory;
-    private static volatile File sFile;
     private static volatile String sProcess = "app";
     private static volatile boolean sInstalled;
+    private static volatile boolean sHost;
+    private static volatile String sChannel;
+    private static volatile LogStore sStore;
+    private static volatile LogChannel.Server sServer;
+    private static volatile LogChannel.Client sClient;
 
     private Log() {
     }
 
     /**
-     * Binds the logger to the app's private storage. Safe to call repeatedly and from any
-     * process; a failure only disables file output, never throws.
+     * Binds diagnostics for this process. Safe to call repeatedly and from any process.
+     *
+     * <p>The process that owns the UI creates the store and opens the loopback server; every
+     * other process (the guests) connects as a client and streams into it. A failure only
+     * degrades diagnostics, never throws.
      */
     public static void install(Context context) {
         if (context == null || sInstalled) {
@@ -70,16 +64,29 @@ public final class Log {
             }
             try {
                 Context app = context.getApplicationContext();
-                File directory = new File(app.getFilesDir(), "diagnostics");
-                if (!directory.isDirectory() && !directory.mkdirs()) {
-                    android.util.Log.w(TAG, "diagnostics directory could not be created");
-                    return;
-                }
-                sDirectory = directory;
-                sProcess = currentProcessName(app);
-                sFile = new File(directory, "engine-" + sanitize(sProcess) + ".log");
+                sProcess = sanitize(currentProcessName(app));
                 sInstalled = true;
-                i(TAG, "diagnostics active for process " + sProcess);
+                int uid = currentUid();
+                sChannel = LogChannel.name(uid);
+                if (isHostProcess(app)) {
+                    LogStore store = new LogStore();
+                    LogChannel.Server server = new LogChannel.Server();
+                    boolean bound = server.start(sChannel, store);
+                    sStore = store;
+                    sHost = true;
+                    if (bound) {
+                        sServer = server;
+                    }
+                    discardLegacyLogs(app);
+                    i(TAG, "diagnostics active for process " + sProcess
+                            + " (in-memory, host, channel=" + sChannel + " bound=" + bound + ")");
+                } else {
+                    LogChannel.Client client = new LogChannel.Client();
+                    client.start(sChannel);
+                    sClient = client;
+                    i(TAG, "diagnostics active for process " + sProcess
+                            + " (in-memory, guest, streaming to " + sChannel + ")");
+                }
             } catch (Throwable error) {
                 android.util.Log.w(TAG, "diagnostics unavailable", error);
             }
@@ -88,6 +95,11 @@ public final class Log {
 
     public static boolean isInstalled() {
         return sInstalled;
+    }
+
+    /** True when this process owns the store and the loopback server. */
+    public static boolean isHost() {
+        return sHost;
     }
 
     /** Process label used in every line, e.g. {@code app} or {@code guest0}. */
@@ -171,64 +183,42 @@ public final class Log {
      * @param maxLines how many trailing lines to return
      */
     public static String readAll(Context context, int maxLines) {
-        Context app = context == null ? null : context.getApplicationContext();
-        File directory = sDirectory;
-        if (directory == null && app != null) {
-            File candidate = new File(app.getFilesDir(), "diagnostics");
-            if (candidate.isDirectory()) {
-                directory = candidate;
-            }
-        }
-        if (directory == null) {
-            return "";
-        }
-        File[] files = directory.listFiles();
-        if (files == null || files.length == 0) {
+        LogStore store = sStore;
+        if (store == null) {
+            // A guest process: its lines belong to the host's store, and the UI only runs there.
             return "";
         }
         int limit = maxLines <= 0 ? MAX_READ_LINES : maxLines;
-        List<TimedLine> merged = new ArrayList<>();
-        long sequence = 0;
-        for (File file : files) {
-            if (!file.isFile() || !file.getName().endsWith(".log")) {
-                continue;
-            }
-            long inherited = 0L;
-            for (String line : tailLines(file, limit)) {
-                long stamp = leadingTimestamp(line);
-                if (stamp > 0L) {
-                    inherited = stamp;
-                }
-                merged.add(new TimedLine(inherited, sequence++, line));
-            }
-        }
-        Collections.sort(merged, TIME_ORDER);
-        int from = Math.max(0, merged.size() - limit);
-        StringBuilder out = new StringBuilder(merged.size() * 48);
-        for (int index = from; index < merged.size(); index++) {
-            out.append(merged.get(index).line).append('\n');
-        }
-        return out.toString();
+        return store.text(limit);
     }
 
-    /** Deletes every process log. Used by the Debug tab. */
-    public static void clear(Context context) {
-        Context app = context == null ? null : context.getApplicationContext();
-        File directory = sDirectory;
-        if (directory == null && app != null) {
-            directory = new File(app.getFilesDir(), "diagnostics");
+    /**
+     * Subscribes to diagnostics: the backlog immediately, then every new line.
+     *
+     * <p>Used by the Debug tab, which streams instead of re-reading on a timer. Lines may arrive
+     * on a socket reader thread, so observers must be cheap and thread-safe.
+     */
+    public static LogStore.Handle observe(LogStore.Observer observer) {
+        LogStore store = sStore;
+        if (store == null || observer == null) {
+            return new LogStore.Handle() {
+                @Override
+                public void close() {
+                    // Nothing was registered.
+                }
+            };
         }
-        if (directory == null) {
+        return store.observe(observer);
+    }
+
+    /** Empties the buffer. Used by the Debug tab; nothing on disk to delete any more. */
+    public static void clear(Context context) {
+        LogStore store = sStore;
+        if (store == null) {
             return;
         }
-        File[] files = directory.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
-            }
-        }
-        i(TAG, "log files cleared");
+        store.clear();
+        i(TAG, "log cleared");
     }
 
     public static void addListener(Runnable listener) {
@@ -244,7 +234,6 @@ public final class Log {
     // ---------------------------------------------------------------- writing
 
     private static void write(int priority, String tag, String message, Throwable error) {
-        String line = format(priority, tag, message, error);
         // Always mirror to logcat so the behaviour is unchanged for anyone with adb.
         try {
             android.util.Log.println(priority, tag == null ? TAG : tag, message == null ? "" : message);
@@ -254,10 +243,24 @@ public final class Log {
         } catch (Throwable ignored) {
             // Logging must never be the reason something fails.
         }
-        File file = sFile;
-        if (file != null) {
-            append(file, line);
+
+        // One line per entry: the channel is line-delimited and the Debug tab renders text,
+        // so a stack trace becomes readable lines instead of one blob.
+        String block = format(priority, tag, message, error);
+        LogStore store = sStore;
+        if (store != null) {
+            for (String line : block.split("\n")) {
+                store.append(line);
+            }
+        } else {
+            LogChannel.Client client = sClient;
+            if (client != null) {
+                for (String line : block.split("\n")) {
+                    client.offer(line);
+                }
+            }
         }
+
         for (Runnable listener : LISTENERS) {
             try {
                 listener.run();
@@ -277,86 +280,11 @@ public final class Log {
                 .append(' ')
                 .append(tag == null ? TAG : tag)
                 .append(": ")
-                .append(message == null ? "" : message)
-                .append('\n');
+                .append(message == null ? "" : message);
         if (error != null) {
-            builder.append(getStackTraceString(error));
-            if (builder.charAt(builder.length() - 1) != '\n') {
-                builder.append('\n');
-            }
+            builder.append('\n').append(getStackTraceString(error));
         }
         return builder.toString();
-    }
-
-    private static void append(File file, String block) {
-        synchronized (LOCK) {
-            try {
-                if (file.length() > MAX_FILE_BYTES) {
-                    File previous = new File(file.getParentFile(), file.getName() + ".1");
-                    //noinspection ResultOfMethodCallIgnored
-                    previous.delete();
-                    //noinspection ResultOfMethodCallIgnored
-                    file.renameTo(previous);
-                }
-                FileOutputStream out = new FileOutputStream(file, true);
-                try {
-                    out.write(block.getBytes(UTF8));
-                    out.flush();
-                } finally {
-                    out.close();
-                }
-            } catch (Throwable ignored) {
-                // Storage full or revoked: keep running, logcat still has the line.
-            }
-        }
-    }
-
-    private static List<String> tailLines(File file, int maxLines) {
-        List<String> lines = new ArrayList<>();
-        RandomAccessFile handle = null;
-        try {
-            handle = new RandomAccessFile(file, "r");
-            long length = handle.length();
-            long chunk = Math.min(length, TAIL_BYTES);
-            byte[] data = new byte[(int) chunk];
-            handle.seek(length - chunk);
-            handle.readFully(data);
-            String text = new String(data, UTF8);
-            String[] split = text.split("\n");
-            int start = Math.max(0, split.length - maxLines);
-            for (int index = start; index < split.length; index++) {
-                if (!split[index].isEmpty()) {
-                    lines.add(split[index]);
-                }
-            }
-        } catch (Throwable ignored) {
-            // Unreadable file: contribute nothing rather than breaking the whole log view.
-        } finally {
-            if (handle != null) {
-                try {
-                    handle.close();
-                } catch (Throwable ignored) {
-                    // Nothing useful to do.
-                }
-            }
-        }
-        return lines;
-    }
-
-    private static long leadingTimestamp(String line) {
-        int index = 0;
-        int length = line.length();
-        while (index < length && Character.isDigit(line.charAt(index))) {
-            index++;
-        }
-        if (index == 0 || index >= length || line.charAt(index) != ' ') {
-            return 0L;
-        }
-        try {
-            return Long.parseLong(line.substring(0, index));
-        } catch (NumberFormatException error) {
-            return 0L;
-        }
     }
 
     private static char levelLetter(int priority) {
@@ -376,6 +304,52 @@ public final class Log {
         }
     }
 
+    /** The UI process is the one named after the package; every {@code :guestN} is a client. */
+    private static boolean isHostProcess(Context context) {
+        try {
+            String name = android.app.Application.getProcessName();
+            if (name != null && !name.isEmpty()) {
+                return name.equals(context.getPackageName());
+            }
+        } catch (Throwable ignored) {
+            // API guard; minSdk 28 exposes it, but never fail because of a log label.
+        }
+        return true;
+    }
+
+    private static int currentUid() {
+        try {
+            return android.os.Process.myUid();
+        } catch (Throwable ignored) {
+            // Not an Android runtime (unit tests): a fixed name keeps the channel deterministic.
+            return 0;
+        }
+    }
+
+    /**
+     * Deletes the log files written by the previous file-based implementation.
+     *
+     * <p>Without this, an upgraded install keeps a directory of old {@code .log} files that
+     * nothing writes or reads any more — exactly the stale data the in-memory store exists to
+     * eliminate. Runs once per host start and ignores every failure.
+     */
+    private static void discardLegacyLogs(Context context) {
+        try {
+            java.io.File directory = new java.io.File(context.getFilesDir(), "diagnostics");
+            java.io.File[] files = directory.listFiles();
+            if (files != null) {
+                for (java.io.File file : files) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+            }
+            //noinspection ResultOfMethodCallIgnored
+            directory.delete();
+        } catch (Throwable ignored) {
+            // Nothing to clean up, or storage is read-only: never fail boot for this.
+        }
+    }
+
     private static String currentProcessName(Context context) {
         try {
             String name = android.app.Application.getProcessName();
@@ -388,7 +362,7 @@ public final class Log {
         return context.getPackageName();
     }
 
-    /** File-safe process label: {@code io.reclone:guest0} becomes {@code guest0}. */
+    /** Short process label: {@code io.reclone:guest0} becomes {@code guest0}. */
     private static String sanitize(String process) {
         String label = process == null ? "app" : process;
         int colon = label.indexOf(':');
@@ -407,52 +381,31 @@ public final class Log {
 
     /** Human-readable header shown at the top of the Debug tab. */
     public static String describe(Context context) {
+        LogStore store = sStore;
+        LogChannel.Client client = sClient;
         StringBuilder out = new StringBuilder();
         out.append("process: ").append(sProcess).append('\n');
-        out.append("installed: ").append(sInstalled).append('\n');
-        File directory = sDirectory;
-        if (directory != null) {
-            File[] files = directory.listFiles();
-            int count = files == null ? 0 : files.length;
-            out.append("log files: ").append(count).append('\n');
-            if (files != null) {
-                long total = 0;
-                for (File file : files) {
-                    total += file.length();
-                }
-                out.append("total size: ").append(total / 1024).append(" KB\n");
-            }
+        out.append("mode: ").append(sHost ? "host (in-memory)" : "guest (streaming)").append('\n');
+        out.append("channel: ").append(sChannel).append('\n');
+        if (store != null) {
+            out.append("lines: ").append(store.size())
+                    .append(" / ").append(LogStore.DEFAULT_CAPACITY).append('\n');
+            out.append("evicted: ").append(store.dropped()).append('\n');
         }
-        out.append("time: ").append(timestamp()).append('\n');
+        if (client != null) {
+            out.append("connected: ").append(client.isConnected()).append('\n');
+            out.append("dropped: ").append(client.dropped()).append('\n');
+        }
+        out.append("server: ").append(sServer != null && sServer.isRunning()).append('\n');
         return out.toString();
     }
 
-    private static String timestamp() {
-        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
-    }
-
-    private static final Comparator<TimedLine> TIME_ORDER = new Comparator<TimedLine>() {
-        @Override
-        public int compare(TimedLine left, TimedLine right) {
-            if (left.timestamp != right.timestamp) {
-                return left.timestamp < right.timestamp ? -1 : 1;
-            }
-            if (left.sequence != right.sequence) {
-                return left.sequence < right.sequence ? -1 : 1;
-            }
-            return 0;
+    /** Backlog snapshot without subscribing. */
+    public static List<String> snapshot(int maxLines) {
+        LogStore store = sStore;
+        if (store == null) {
+            return java.util.Collections.emptyList();
         }
-    };
-
-    private static final class TimedLine {
-        final long timestamp;
-        final long sequence;
-        final String line;
-
-        TimedLine(long timestamp, long sequence, String line) {
-            this.timestamp = timestamp;
-            this.sequence = sequence;
-            this.line = line;
-        }
+        return store.snapshot(maxLines);
     }
 }

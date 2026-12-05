@@ -76,12 +76,34 @@ interface VirtualEngine {
      */
     fun diagnostics(maxLines: Int = 2000): String
 
-    /** Deletes the stored log files. Returns false when they could not be removed. */
+    /** Empties the in-memory log buffer. Returns false when it could not be cleared. */
     fun clearDiagnostics(): Boolean
+
+    /**
+     * Streams diagnostics: the backlog immediately, then every new line, until the returned
+     * handle is closed (or null when diagnostics are unavailable).
+     *
+     * Lines from guest processes arrive over a loopback channel and are merged into the same
+     * timeline, so the Debug tab shows every process without polling a file. Observers may be
+     * called from a socket reader thread; they must be cheap and thread-safe.
+     */
+    fun observeDiagnostics(observer: DiagnosticsObserver): AutoCloseable?
 
     fun addCallback(callback: VirtualEngineCallback)
 
     fun removeCallback(callback: VirtualEngineCallback)
+}
+
+/**
+ * Receives diagnostics as they happen, instead of re-reading the whole log on a timer.
+ *
+ * [onSnapshot] is delivered once on subscribe and again after [VirtualEngine.clearDiagnostics],
+ * so a subscriber can replace its buffer without diffing.
+ */
+interface DiagnosticsObserver {
+    fun onSnapshot(lines: List<String>)
+
+    fun onLine(line: String)
 }
 
 /** All callbacks have default bodies so observers can implement only what they need. */

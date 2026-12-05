@@ -19,7 +19,9 @@ import io.reclone.engine.api.VirtualPermission
 import io.reclone.engine.compat.AndroidCompat
 import io.reclone.engine.compat.CompatPolicy
 import io.reclone.engine.compat.DefaultCompatPolicy
+import io.reclone.engine.api.DiagnosticsObserver
 import io.reclone.engine.diagnostics.Log
+import io.reclone.engine.diagnostics.LogStore
 import io.reclone.engine.hook.HookManager
 import io.reclone.engine.install.VirtualPackageInstaller
 import io.reclone.engine.ipc.BinderEngineTransport
@@ -103,6 +105,23 @@ class ReCloneEngine(
     } catch (error: Throwable) {
         Log.e(TAG, "could not clear diagnostics", error)
         false
+    }
+
+    /**
+     * Streams the host's in-memory buffer to the UI.
+     *
+     * The store lives in this process, so no IPC is involved here: guest lines were already
+     * pushed into it by the loopback channel when they were written.
+     */
+    override fun observeDiagnostics(observer: DiagnosticsObserver): AutoCloseable? = try {
+        Log.observe(object : LogStore.Observer {
+            override fun onSnapshot(lines: List<String>) = observer.onSnapshot(lines)
+
+            override fun onLine(line: String) = observer.onLine(line)
+        })
+    } catch (error: Throwable) {
+        Log.e(TAG, "could not observe diagnostics", error)
+        null
     }
 
     override fun initialize(context: Context): Boolean {

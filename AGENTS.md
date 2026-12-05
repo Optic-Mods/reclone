@@ -20,10 +20,26 @@
   permissions, IPC. Packages stay under `io.reclone.engine`.
 - `:virtual-components` — generated stub components (activities/services/providers/receivers) and
   their generated `AndroidManifest.xml`. Generated at configuration time from the `virtualSlotCount`
-  property; never edit `build/generated/**` by hand.
+  property (`24` in `gradle.properties`, i.e. 24 of each component type); never edit
+  `build/generated/**` by hand.
 - Dependency direction: `:virtual-components` → `:reclone` (implementation). `:reclone` must **not**
   depend on `:virtual-components`; it addresses generated classes by name only
   (`VirtualComponentCatalog`), so there is no cycle.
+
+## Diagnostics
+
+- The engine log is **in memory only**. `LogStore` (bounded 4000-line ring) lives in the host
+  process; `Log` feeds it from every process. There is no log file any more, so the Debug tab cannot
+  show lines from an earlier session and a crash leaves nothing behind.
+- Guest processes (`:guestN`) stream their lines to the host over `LogChannel`, an abstract-namespace
+  `LocalSocket` named `reclone.diagnostics.<uid>`. That is deliberate: a TCP `ServerSocket` would
+  need the `INTERNET` permission and a filesystem socket would be a file. Do not "simplify" it to
+  either.
+- `Log.install(context)` picks the role by process name: the package process owns the store and
+  opens the server, every `:guestN` connects as a client. Call sites never change.
+- The Debug tab subscribes through `VirtualEngine.observeDiagnostics` (backlog once, then each new
+  line) instead of polling. `clearDiagnostics()` empties the ring and pushes an empty snapshot to
+  every subscriber, so the visible log clears immediately.
 
 ## UI stack (`:app`)
 
@@ -60,7 +76,9 @@
 
 - `android.nonTransitiveRClass=true`: `:reclone` cannot reference `:virtual-components` `R`.
 - Generated component classes and the generated manifest must always come from the same slot count;
-  `:virtual-components:verifyVirtualComponents` (part of `check`) enforces the pairing.
+  `:virtual-components:verifyVirtualComponents` (part of `check`) enforces the pairing, and
+  `tools/verify_static.sh` additionally requires at least 20 components per type, contiguous slot
+  indexes, one of each type per slot, and `gradle.properties` agreeing with the generated manifest.
 - Guest processes (`:guestN`) boot `GuestRuntime` from a generated content provider; hooks must be
   installed before the first activity is created. Do not move that boot into the activity.
 - `SwitchCompat`/`MaterialSwitch` crash with a null `CharSequence` when `showText` resolves true and
@@ -88,6 +106,13 @@
   `tools/verify_static.sh` fails if the three lists disagree.
 - `NativeCore.load()` must never throw: when the native core is unavailable the engine runs in a
   degraded, reported mode. Native capability must not become a hard launch requirement.
+- `JNI_OnLoad` must never return `JNI_ERR`. ART answers that by rejecting the whole library
+  (`UnsatisfiedLinkError: JNI_ERR returned from JNI_OnLoad in .../libreclone.so`), which silently
+  takes the hidden-API exemption, the libc IO hooks and the `nativeLoad` redirect down together and
+  names none of them. Natives are bound by
+  `Java_io_reclone_engine_nativebridge_NativeCore_nativeRegisterNatives` (ART resolves the symbol
+  against the calling class, so no `FindClass` and no class-loader guess), and `JNI_OnLoad` only has
+  to accept the library. `tools/verify_static.sh` fails if it returns `JNI_ERR` again.
 - Never report a native capability as "attempted and failed" without proof. `prepareHiddenApi()`
   used to return `HIDDEN_API_UNAVAILABLE` (2) when `!LOADED`, so the log read
   "hidden-API exemption status 2 (degraded)" even though nothing was attempted; the same silent

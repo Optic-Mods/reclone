@@ -142,9 +142,14 @@ public final class GuestRuntime implements GuestEnvironment {
         // the library is still loading. Everything after this line runs unrestricted.
         int hiddenApi = NativeCore.prepareHiddenApi();
         if (hiddenApi != NativeCore.HIDDEN_API_OK) {
+            // Report both steps and the real cause. "nativeAvailable=false" alone could not tell a
+            // missing library apart from one ART rejected because JNI_OnLoad returned JNI_ERR,
+            // which is what this line used to hide on every launch.
+            String reason = NativeCore.unavailableReason();
             Log.w(TAG, "hidden-API exemption status " + hiddenApi + " (degraded)"
                     + " nativeAvailable=" + NativeCore.isAvailable()
-                    + (NativeCore.isAvailable() ? "" : " loadError=" + NativeCore.loadError()));
+                    + " nativeRegistered=" + NativeCore.isRegistered()
+                    + (reason == null ? "" : " nativeError=" + reason));
         }
         if (payload == null) {
             Log.w(TAG, "bootstrap without a payload");

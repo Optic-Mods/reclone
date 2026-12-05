@@ -1,6 +1,7 @@
 package io.reclone.app.data
 
 import android.net.Uri
+import io.reclone.engine.api.DiagnosticsObserver
 import io.reclone.engine.api.EngineConfiguration
 import io.reclone.engine.api.EngineInfo
 import io.reclone.engine.api.InstallResult
@@ -37,6 +38,10 @@ class AppRepository(private val engine: VirtualEngine) {
 
     /** Engine + guest-process log text for the Debug tab. */
     fun diagnostics(maxLines: Int = 2000): String = engine.diagnostics(maxLines)
+
+    /** Streams engine + guest diagnostics instead of re-reading them on a timer. */
+    fun observeDiagnostics(observer: DiagnosticsObserver): AutoCloseable? =
+        engine.observeDiagnostics(observer)
 
     fun clearDiagnostics(): Boolean = engine.clearDiagnostics()
 
