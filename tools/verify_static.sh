@@ -752,6 +752,16 @@ service = read('reclone/src/main/java/io/reclone/engine/runtime/GuestProcessServ
 if re.search(r'slotId\s*<=\s*0', service):
     problems.append('GuestProcessService rejects slot 0; pool indexes are 0-based')
 
+# The guest half of the same rule. registerGuest() answers with the slot id it registered, and 0 is
+# a real answer: a "> 0" test told the guest in :guest0 that the host had refused it, so it unbound
+# from the engine service it had just registered with, dropped its host handle and never reported
+# its launch result — the host then saw the guest die right after attaching.
+framework = read('reclone/src/main/java/io/reclone/engine/runtime/GuestFramework.kt')
+if re.search(r'if\s*\(\s*slot\s*>\s*0\s*\)', framework):
+    problems.append('GuestFramework treats slot 0 as a rejected registration')
+if not re.search(r'if\s*\(\s*slot\s*>=\s*0\s*\)', framework):
+    problems.append('GuestFramework does not accept the slot id registerGuest() returned')
+
 allocator = read('reclone/src/main/java/io/reclone/engine/process/BinderProcessAllocator.kt')
 if 'expectGuest(index' not in allocator:
     problems.append('BinderProcessAllocator does not register the pool index as the slot id')

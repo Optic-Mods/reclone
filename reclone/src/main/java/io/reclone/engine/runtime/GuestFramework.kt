@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import io.reclone.engine.diagnostics.Log
 import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.ipc.IGuestCallback
 import io.reclone.engine.ipc.IGuestProcess
@@ -42,10 +43,16 @@ object GuestFramework {
                 }
                 val service = IVirtualEngineService.Stub.asInterface(binder)
                 val slot = service.registerGuest(processInfo, guest, callback)
-                if (slot > 0) {
+                // Slot 0 is a real registration: the id is the 0-based component-pool index, so
+                // "> 0" treated the guest in :guest0 as rejected. It then unbound from the engine
+                // service it had just registered with, dropped its host handle and never reported
+                // a launch result or a permission request back — the host saw a launch that never
+                // finished, and the app that had just attached looked like it had died.
+                if (slot >= 0) {
                     host = service
                     attachedListeners.forEach { it(processInfo) }
                 } else {
+                    Log.w(TAG, "host refused the guest registration (slot ${processInfo.slotId})")
                     cleanup(context)
                 }
             }
@@ -82,4 +89,6 @@ object GuestFramework {
         host = null
         runCatching { context.unbindService(current) }
     }
+
+    private const val TAG = "ReCloneGuest"
 }

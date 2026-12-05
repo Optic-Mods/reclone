@@ -25,11 +25,6 @@ std::string toStdString(JNIEnv *env, jstring value) {
     return result;
 }
 
-jboolean nativeInit(JNIEnv *env, jclass clazz) {
-    LOGI("native core initialised (pid %d)", static_cast<int>(getpid()));
-    return JNI_TRUE;
-}
-
 jint nativeDisableHiddenApi(JNIEnv *env, jclass clazz) {
     return reclone::disableHiddenApiRestrictions(env);
 }
@@ -101,8 +96,13 @@ jstring nativeVersion(JNIEnv *env, jclass clazz) {
     return env->NewStringUTF("reclone-native-1");
 }
 
+// Name of the first method the last registration attempt could not bind, or nullptr when the whole
+// table bound. Read back by nativeRegistrationError() so a degraded engine names the method instead
+// of only reporting "registration failed".
+const char *gFailedMethod = nullptr;
+jint gFailedCount = 0;
+
 const JNINativeMethod kMethods[] = {
-        {"nativeInit", "()Z", reinterpret_cast<void *>(nativeInit)},
         {"nativeDisableHiddenApi", "()I", reinterpret_cast<void *>(nativeDisableHiddenApi)},
         {"nativeHiddenApiStatus", "()I", reinterpret_cast<void *>(nativeHiddenApiStatus)},
         {"nativeAddIoRule", "(Ljava/lang/String;Ljava/lang/String;)V",
@@ -150,16 +150,46 @@ Java_io_reclone_engine_nativebridge_NativeCore_nativeRegisterNatives(JNIEnv *env
         LOGE("nativeRegisterNatives: no JNIEnv or class");
         return JNI_ERR;
     }
+    gFailedMethod = nullptr;
+    gFailedCount = 0;
     const jint count = static_cast<jint>(sizeof(kMethods) / sizeof(kMethods[0]));
-    if (env->RegisterNatives(clazz, kMethods, count) != JNI_OK) {
+    // One method at a time. RegisterNatives is all-or-nothing: a single entry the release build
+    // shrank away (an unused native method is removable even with -keepclasseswithmembernames,
+    // which only preserves names) made the whole table fail, and the engine then ran in Java-only
+    // mode on every launch — hidden-API exemption, libc IO hooks and the native activity-thread
+    // hooks all silently gone at once. Registering individually makes the loss proportional to what
+    // is actually missing, and names the culprit.
+    for (jint index = 0; index < count; index++) {
+        if (env->RegisterNatives(clazz, &kMethods[index], 1) == JNI_OK) {
+            continue;
+        }
         // RegisterNatives leaves a pending exception (normally NoSuchMethodError). It must not be
         // thrown out of a static initializer, so clear it and report the failure as a return code.
         env->ExceptionClear();
-        LOGE("nativeRegisterNatives: RegisterNatives failed");
-        return JNI_ERR;
+        if (gFailedMethod == nullptr) {
+            gFailedMethod = kMethods[index].name;
+        }
+        gFailedCount++;
+        LOGE("nativeRegisterNatives: %s (%s) could not be bound", kMethods[index].name,
+             kMethods[index].signature);
     }
-    LOGI("native methods registered (%d)", static_cast<int>(count));
-    return JNI_OK;
+    if (gFailedCount > 0) {
+        LOGE("nativeRegisterNatives: %d of %d methods not bound", static_cast<int>(gFailedCount),
+             static_cast<int>(count));
+    } else {
+        LOGI("native methods registered (%d)", static_cast<int>(count));
+    }
+    return gFailedCount;
+}
+
+// Bound by its conventional symbol name like nativeRegisterNatives, so it stays callable even when
+// the table above could not be bound at all.
+extern "C" JNIEXPORT jstring JNICALL
+Java_io_reclone_engine_nativebridge_NativeCore_nativeRegistrationError(JNIEnv *env, jclass clazz) {
+    if (env == nullptr || gFailedMethod == nullptr) {
+        return nullptr;
+    }
+    return env->NewStringUTF(gFailedMethod);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {

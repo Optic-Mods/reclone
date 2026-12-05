@@ -85,9 +85,10 @@ public final class NativeCore {
         String registerError = null;
         if (loaded) {
             try {
-                registered = nativeRegisterNatives() == 0;
+                int failed = nativeRegisterNatives();
+                registered = failed == 0;
                 if (!registered) {
-                    registerError = "nativeRegisterNatives returned an error";
+                    registerError = describeRegistration(failed);
                 }
             } catch (Throwable throwable) {
                 // The symbol is missing from the library, so registration cannot even be attempted.
@@ -120,6 +121,36 @@ public final class NativeCore {
         return throwable.getClass().getSimpleName() + (message == null ? "" : ": " + message);
     }
 
+    /**
+     * Names what the JNI registration lost.
+     *
+     * <p>{@link #nativeRegisterNatives} now binds one method at a time and returns how many failed,
+     * so a degraded engine can say which capability is missing. The previous all-or-nothing table
+     * reported the same opaque sentence for every cause, and the real one — a single native method
+     * that the release build shrank away, taking the hidden-API exemption, the libc IO hooks and the
+     * native activity-thread hooks with it — was invisible in the log.
+     */
+    private static String describeRegistration(int failed) {
+        String name = null;
+        if (failed > 0) {
+            try {
+                name = nativeRegistrationError();
+            } catch (Throwable ignored) {
+                // The helper is missing too: report the count alone.
+            }
+        }
+        StringBuilder message = new StringBuilder();
+        if (failed < 0) {
+            message.append("registration was refused");
+        } else {
+            message.append(failed).append(" native method(s) could not be bound");
+        }
+        if (name != null && !name.isEmpty()) {
+            message.append(", first: ").append(name);
+        }
+        return message.toString();
+    }
+
     private NativeCore() {
     }
 
@@ -130,7 +161,13 @@ public final class NativeCore {
      */
     private static native int nativeRegisterNatives();
 
-    private static native boolean nativeInit();
+    /**
+     * Name of the first native method the last registration could not bind, or {@code null}.
+     *
+     * <p>Bound by its conventional symbol name, exactly like {@link #nativeRegisterNatives}, so it
+     * stays callable even when the method table above it could not be bound at all.
+     */
+    private static native String nativeRegistrationError();
 
     private static native int nativeDisableHiddenApi();
 

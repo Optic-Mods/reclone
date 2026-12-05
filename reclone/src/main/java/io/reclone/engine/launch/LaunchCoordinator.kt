@@ -149,6 +149,10 @@ class LaunchCoordinator(
         if (session.stage == LaunchStage.RUNNING) {
             sessions.updateStage(session.sessionId, LaunchStage.CANCELLED, "The app was closed")
         } else {
+            // The stage at death is the only host-side hint of how far the guest got; the reason is
+            // in the guest's own lines and, since crash reports are collected, in the platform's.
+            Log.w(TAG, "guest slot $slotId died during ${session.stage}"
+                    + " (pid ${session.pid}, session ${session.sessionId})")
             fail(session.sessionId, "The virtual process stopped unexpectedly")
         }
         sessions.find(session.sessionId)?.let { onSessionChanged(it.snapshot()) }

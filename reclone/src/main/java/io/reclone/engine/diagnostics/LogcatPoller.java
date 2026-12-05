@@ -46,6 +46,17 @@ public final class LogcatPoller {
     /** Single logcat tag used by every process, so one filter captures the whole engine. */
     public static final String CHANNEL_TAG = "RCL";
 
+    /**
+     * Tags always collected besides the engine channel.
+     *
+     * <p>These two are how the platform itself reports a process that died: {@code AndroidRuntime}
+     * carries the Java stack trace of an uncaught exception, {@code libc} the fatal-signal line of
+     * a native crash. A guest process that died for either reason left no trace anywhere — the host
+     * only saw its binder go away ("The virtual process stopped unexpectedly") and the Debug tab
+     * was empty, because neither tag was ever collected.
+     */
+    public static final String[] CRASH_TAGS = {"AndroidRuntime", "libc"};
+
     private static final String LOGCAT = "/system/bin/logcat";
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final long POLL_INTERVAL_MS = 600L;
@@ -81,6 +92,13 @@ public final class LogcatPoller {
     private volatile String lastError;
     private volatile long polls;
     private volatile long lines;
+
+    // Header state of the last foreign (non-engine) entry, so the continuation lines of a
+    // multi-line message can be attributed to it. Only the poller thread touches these.
+    private String lastForeignTag;
+    private String lastForeignPid;
+    private String lastForeignPriority;
+    private int continuationSeq;
 
     public LogcatPoller(LogStore store, TagFilter filter, String hostLabel) {
         this.store = store;
@@ -173,6 +191,12 @@ public final class LogcatPoller {
         Process process = null;
         BufferedReader reader = null;
         try {
+            // Continuation lines are attributed to the entry the previous header opened, and that
+            // pairing must restart with every dump.
+            lastForeignTag = null;
+            lastForeignPid = null;
+            lastForeignPriority = null;
+            continuationSeq = 0;
             process = new ProcessBuilder(command).redirectErrorStream(true).start();
             reader = new BufferedReader(new InputStreamReader(process.getInputStream(), UTF8));
             boolean first = !primed;
@@ -222,6 +246,10 @@ public final class LogcatPoller {
         command.add(Integer.toString(WINDOW_LINES));
         command.add("-s");
         command.add(CHANNEL_TAG + ":V");
+        // Crash reports are never optional: without them a guest that died is invisible.
+        for (String crashTag : CRASH_TAGS) {
+            command.add(crashTag + ":V");
+        }
         if (filter != null) {
             for (String tag : filter.watchedTags()) {
                 command.add(tag + ":V");
@@ -243,9 +271,11 @@ public final class LogcatPoller {
         }
         Matcher matcher = LINE.matcher(raw);
         if (!matcher.matches()) {
-            // Continuation lines of a multi-line message carry no header; the writer already
-            // splits blocks into one payload per line, so there is nothing to recover here.
-            return false;
+            // A multi-line message — a Java crash trace, for example — writes its first line with a
+            // logcat header and the rest without one. Dropping those lines left "FATAL EXCEPTION:
+            // main" as the whole record of a dead guest process: the exception and its stack are on
+            // the lines that follow.
+            return ingestContinuation(raw, prime);
         }
         String date = matcher.group(1);
         String time = matcher.group(2);
@@ -258,6 +288,7 @@ public final class LogcatPoller {
         if (filter != null && !filter.accepts(tag)) {
             return false;
         }
+        rememberForeignHeader(tag, pid, priority);
         String key = date + ' ' + time + ' ' + pid + ' ' + tid + ' ' + tag + ' ' + payload;
         synchronized (lock) {
             if (seen.put(key, Boolean.TRUE) != null) {
@@ -273,6 +304,50 @@ public final class LogcatPoller {
         }
         store.append(rendered);
         return true;
+    }
+
+    /**
+     * Handles a logcat line without a header, i.e. one line of a multi-line message.
+     *
+     * <p>Only foreign entries (crash reports, watched app tags) produce those: the engine's own
+     * writer already splits every block into one payload per line. The line is attributed to the
+     * tag and pid of the entry that opened the block, and de-duplicated by its position inside that
+     * block so a repeated identical frame is kept while a re-read dump is not.
+     */
+    private boolean ingestContinuation(String raw, boolean prime) {
+        if (lastForeignTag == null) {
+            return false;
+        }
+        continuationSeq++;
+        String key = "continuation|" + lastForeignPid + '|' + lastForeignTag + '|'
+                + continuationSeq + '|' + raw;
+        synchronized (lock) {
+            if (seen.put(key, Boolean.TRUE) != null) {
+                return false;
+            }
+        }
+        if (prime || store == null) {
+            return false;
+        }
+        store.append(format(lastForeignPriority, "pid" + lastForeignPid, lastForeignTag, raw));
+        return true;
+    }
+
+    /** Remembers the entry a following continuation line belongs to. */
+    private void rememberForeignHeader(String tag, String pid, String priority) {
+        if (CHANNEL_TAG.equals(tag)) {
+            lastForeignTag = null;
+            lastForeignPid = null;
+            lastForeignPriority = null;
+            continuationSeq = 0;
+            return;
+        }
+        if (!tag.equals(lastForeignTag) || !pid.equals(lastForeignPid)) {
+            continuationSeq = 0;
+        }
+        lastForeignTag = tag;
+        lastForeignPid = pid;
+        lastForeignPriority = priority;
     }
 
     /**

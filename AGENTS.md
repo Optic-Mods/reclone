@@ -175,3 +175,24 @@
   `InstrumentationHook` try reflection, then `NativeActivityThreadFallback` repeats the field writes
   through JNI after the native hidden-API lift. Both paths must use `LaunchRewriter`; never fork the
   rewrite logic, or launches would differ depending on which path installed.
+- The guest dex is opened with `GuestClassLoader`, **not** a plain `PathClassLoader`: guest classes
+  must win over the host's. The parent has to be the host loader (the process runs the host app and
+  engine code), so parent-first delegation answered an obfuscated guest class such as `V1.a` with
+  the host APK's own class of that name — the visible symptom was
+  `NoSuchMethodError: ... in class LV1/a; (declaration of 'V1.a' appears in .../io.reclone-.../base.apk)`.
+  Framework and `io.reclone.*` stay parent-first on purpose (one copy of each engine type).
+- A slot id is 0-based on both sides of the boundary: `registerGuest()` returning `0` is a success
+  in `:guest0`, so never gate it with `> 0` (guard in `tools/verify_static.sh`,
+  `check_launch_ids`). The guest used to treat it as "refused", unbind from the engine service it
+  had just registered with and drop its host handle — the host then reported "The virtual process
+  stopped unexpectedly" for a process that was alive.
+- The JNI surface must survive minification: `reclone/consumer-rules.pro` keeps
+  `nativebridge.NativeCore` (whole class) and `diagnostics.NativeLog`. The AGP default
+  `-keepclasseswithmembernames` preserves native *names* but still lets R8 **remove** an unused
+  native method, and `RegisterNatives` is all-or-nothing — one removed method turned the whole
+  native core off in release builds. Registration is now per method and
+  `nativeRegistrationError()` names the first method that failed.
+- A guest process that dies must leave a trace: `LogcatPoller` always collects the `AndroidRuntime`
+  and `libc` crash tags (`TagFilter` accepts them unconditionally). Before that, a crash produced no
+  engine line at all and "The virtual process stopped unexpectedly" was undebuggable. Never install
+  an uncaught-exception handler in the engine to fix this instead — see the rule above.

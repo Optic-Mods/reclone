@@ -14,11 +14,13 @@ import java.util.Set;
  * everything written by its own UID, which is why the poll is narrowed here rather than in the
  * platform: the logger only keeps the tags it has been given.
  *
- * <p>Two kinds of tag are accepted:
+ * <p>Three kinds of tag are accepted:
  *
  * <ul>
  *   <li>{@link LogcatPoller#CHANNEL_TAG} — the engine's own channel, always captured. Its payload
  *       carries the process label and the real tag, so it needs no filter entry;
+ *   <li>{@link LogcatPoller#CRASH_TAGS} — the platform's own crash reports ({@code AndroidRuntime},
+ *       {@code libc}), also always captured: they are the only record of why a guest process died;
  *   <li>tags added through {@link #watch(String)} — the virtualized app's own tags. This is what
  *       makes a guest app's logcat output visible in the Debug tab instead of only engine lines.
  * </ul>
@@ -36,13 +38,18 @@ public final class TagFilter {
     private final Object lock = new Object();
     private final Set<String> watched = new LinkedHashSet<>();
 
-    /** True when [tag] may be dumped: the engine channel, or a tag the caller handed over. */
+    /** True when [tag] may be dumped: the engine channel, a crash report, or a watched tag. */
     public boolean accepts(String tag) {
         if (tag == null || tag.isEmpty()) {
             return false;
         }
         if (LogcatPoller.CHANNEL_TAG.equals(tag)) {
             return true;
+        }
+        for (String crashTag : LogcatPoller.CRASH_TAGS) {
+            if (crashTag.equals(tag)) {
+                return true;
+            }
         }
         synchronized (lock) {
             if (watched.contains(tag)) {

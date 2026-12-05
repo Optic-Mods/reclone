@@ -30,7 +30,6 @@ import java.util.zip.ZipFile;
 import java.util.HashMap;
 import java.util.Map;
 
-import dalvik.system.PathClassLoader;
 import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.hook.HiddenApi;
 import io.reclone.engine.hook.HookManager;
@@ -261,7 +260,11 @@ public final class GuestRuntime implements GuestEnvironment {
             // The library search path is what lets the guest's own .so files resolve. Without it
             // System.loadLibrary falls back to the host's nativeLibraryDir and every app that
             // ships native code dies with UnsatisfiedLinkError (libc++_shared.so, MMKV, ...).
-            ClassLoader classLoader = new PathClassLoader(dexPath(apkPath, splitApkPaths),
+            //
+            // Guest-first lookup matters as much: the parent has to be the host's loader (the
+            // process runs the host app and engine code), and a stock PathClassLoader would then
+            // answer an obfuscated guest class such as V1.a with the host's own class of that name.
+            ClassLoader classLoader = new GuestClassLoader(dexPath(apkPath, splitApkPaths),
                     libDir.getAbsolutePath(), GuestRuntime.class.getClassLoader());
             Resources resources = buildResources(hostContext, codePaths(apkPath, splitApkPaths));
 

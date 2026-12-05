@@ -65,4 +65,15 @@ class TagFilterTest {
         assertFalse(filter.accepts("One"))
         assertTrue(filter.accepts(LogcatPoller.CHANNEL_TAG))
     }
+
+    @Test
+    fun crashReportsAreAlwaysAccepted() {
+        val filter = TagFilter()
+
+        for (tag in LogcatPoller.CRASH_TAGS) {
+            assertTrue(tag, filter.accepts(tag))
+        }
+        // Only the exact tags: a lookalike is still an app tag and needs watch().
+        assertFalse(filter.accepts("AndroidRuntimeInit"))
+    }
 }

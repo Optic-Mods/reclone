@@ -93,7 +93,16 @@ open class GuestProcessService : Service() {
             intent.getStringExtra(EXTRA_PROCESS_NAME).orEmpty(),
             intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         )
-        if (!VirtualFramework.initialize(this, processInfo, guestBinder, callback)) {
+        // An exception here would be an uncaught one on the main thread, and the platform answers
+        // that by killing the guest process: the host would report "The virtual process stopped
+        // unexpectedly" with nothing to act on. Report and stop instead.
+        val attached = try {
+            VirtualFramework.initialize(this, processInfo, guestBinder, callback)
+        } catch (error: Throwable) {
+            Log.e(TAG, "guest could not attach to the host", error)
+            false
+        }
+        if (!attached) {
             stopSelf()
         }
         return START_NOT_STICKY
