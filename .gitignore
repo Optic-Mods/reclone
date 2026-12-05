@@ -7,12 +7,9 @@ build/
 .externalNativeBuild/
 .cxx/
 captures/
-
-# Vendored reference implementation (documentation only, never part of ReClone's build)
-reference/
-
-# Uploaded third-party source samples; ported code lives in app/src/main
 uploads/
+
+.polydev/
 
 # OS files
 .DS_Store

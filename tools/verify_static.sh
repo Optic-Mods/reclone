@@ -1325,6 +1325,54 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'the in-guest activity redirect regressed'; fi
 }
 
+check_instrumentation_overrides() {
+    printf '== Instrumentation overrides\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+
+# Public API of android.app.Instrumentation. There is no callActivityOnActivityResult, and
+# execStartActivity is @hide; overriding either stops :reclone:compileDebugJavaWithJavac with
+# "method does not override or implement a method from a supertype". One invented name costs a
+# whole CI run, so check the names here instead of finding out from the compiler.
+VALID = {
+    'callActivityOnCreate', 'callActivityOnDestroy', 'callActivityOnNewIntent',
+    'callActivityOnPause', 'callActivityOnPictureInPictureRequested', 'callActivityOnPostCreate',
+    'callActivityOnRestart', 'callActivityOnRestoreInstanceState', 'callActivityOnResume',
+    'callActivityOnSaveInstanceState', 'callActivityOnStart', 'callActivityOnStop',
+    'callActivityOnUserLeaving', 'newActivity', 'callApplicationOnCreate',
+}
+
+path = os.path.join(root, 'reclone/src/main/java/io/reclone/engine/runtime/guest/'
+                          'GuestInstrumentation.java')
+try:
+    text = open(path, encoding='utf-8').read()
+except OSError:
+    problems.append('cannot read GuestInstrumentation.java')
+    text = ''
+
+# Only names that belong to the Instrumentation surface, so an anonymous inner class overriding
+# Runnable.run() is not reported.
+for name in re.findall(r'@Override\s+public\s+[\w.<>\[\]]+\s+(\w+)\s*\(', text):
+    if not name.startswith('callActivityOn') and name not in VALID:
+        continue
+    if name not in VALID:
+        problems.append('GuestInstrumentation overrides %s(), which android.app.Instrumentation '
+                        'does not declare' % name)
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      every overridden Instrumentation method exists in the public SDK')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'an override does not exist on Instrumentation'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1342,6 +1390,7 @@ check_source_syntax
 check_guest_application
 check_hidden_api
 check_guest_lifecycle
+check_instrumentation_overrides
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"

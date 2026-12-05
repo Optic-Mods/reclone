@@ -43,6 +43,38 @@
   depend on `:virtual-components`; it addresses generated classes by name only
   (`VirtualComponentCatalog`), so there is no cycle.
 
+## Guest runtime lifecycle & permissions
+
+- **`sweep()` must never reap a `RUNNING` session.** It is called from `activeSessions()`, which the
+  app list polls, so a running app (whose stage stops changing) looked stale: after the 30 s timeout
+  the poll failed the session, released the slot and stopped the guest service — the process died
+  while the user was simply looking at the host UI or returning from the app. Only launches that
+  never reached `RUNNING` may time out. `check_guest_lifecycle` inspects the `sweep()` body only,
+  because `LaunchStage.RUNNING` also appears in `onGuestDetached()`.
+- **`GuestInstrumentation` must override every `callActivityOn*` entry point**, including the
+  `(Activity, Bundle, PersistableBundle)` variants. The framework picks the 3-arg form whenever
+  `r.persistentState != null`; overriding only the 2-arg one silently skipped guest resources and
+  theme for those activities. `GuestInstrumentation.currentActivity()` tracks the resumed activity
+  because permission results arrive long after the call that asked for them.
+- **Permission requests are activity starts.** `Activity.requestPermissions` reaches
+  `IActivityTaskManager.startActivity` as an `android.content.pm.action.REQUEST_PERMISSIONS` intent
+  aimed at the permission controller, i.e. another UID. `GuestPermissionRequests.tryHandle` must
+  consume it *before* `ActivityStartInterceptor` runs, otherwise the start crashes the guest with
+  "not exported from uid" and the app never receives `onRequestPermissionsResult`. Decisions travel
+  to the host on the existing `IGuestProcess` binder and back via `onPermissionResult`.
+- **Never invent a framework override — check the reference first.** `android.app.Instrumentation`
+  has no `callActivityOnActivityResult`; adding one fails `:reclone:compileDebugJavaWithJavac` with
+  `method does not override or implement a method from a supertype` and stops the whole debug build.
+  The real `callActivityOn*` set is Create, Destroy, NewIntent, Pause, PictureInPictureRequested,
+  PostCreate, Restart, RestoreInstanceState, Resume, SaveInstanceState, Start, Stop, UserLeaving.
+  Create, PostCreate, RestoreInstanceState and SaveInstanceState each have a second
+  `(Activity, Bundle, PersistableBundle)` form — override both, since the framework picks the
+  3-arg one whenever `r.persistentState != null`. `NewIntent` additionally has an
+  `(Activity, Intent, ComponentCaller)` form on API 34+.
+  Permission *results* are therefore delivered by calling `onRequestPermissionsResult` on the
+  activity directly, not through an Instrumentation hook. `check_instrumentation_overrides` fails on
+  any override outside that set, so a guessed name is caught before CI.
+
 ## Launch path & guest identity
 
 - A guest has **one** identity: the component-pool index (the `:guestN` number). It is the

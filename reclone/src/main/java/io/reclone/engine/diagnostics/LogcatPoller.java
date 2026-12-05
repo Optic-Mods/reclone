@@ -57,6 +57,45 @@ public final class LogcatPoller {
      */
     public static final String[] CRASH_TAGS = {"AndroidRuntime", "libc"};
 
+    /**
+     * Tags the engine writes with the platform logger instead of {@link Log}.
+     *
+     * <p>Those classes predate the engine channel, so their lines carry no {@code RCL} payload:
+     * logcat only emits them when the tag is asked for explicitly, and ingest only keeps them when
+     * the tag is accepted. Both sides consult this list, so one entry here is enough to capture the
+     * line end to end. {@code check_log_tags} keeps it in sync with the source.
+     */
+    public static final String[] ENGINE_TAGS = {
+            "ReCloneHook",
+            "ReClonePermissions",
+            "ReClonePermission",
+            "ReCloneProxy",
+            "ReCloneSlots",
+            "ReCloneEngineBinder",
+    };
+
+    /**
+     * Engine tags that are written with {@code android.util.Log} instead of {@link Log}.
+     *
+     * <p>{@link Log} emits everything on {@link #CHANNEL_TAG}, so it needs no entry here. But a
+     * handful of engine classes still call the platform logger directly, and those lines were
+     * silently invisible in the Debug tab: they carry their own tag, and {@code logcat -s} only
+     * emits the tags it is given. Hook installation, permission routing and the proxy components
+     * are exactly the areas worth reading when a guest misbehaves, so dropping them made a working
+     * subsystem look like it had never run.
+     *
+     * <p>Kept as an explicit list rather than a prefix match because {@code logcat -s} takes exact
+     * tags. {@code check_log_tags} in {@code tools/verify_static.sh} fails when a source file logs
+     * with a tag that is missing here.
+     */
+    public static final String[] ENGINE_TAGS = {
+            "ReCloneHook",
+            "ReClonePermission",
+            "ReClonePermissions",
+            "ReCloneProxy",
+            "ReCloneProxyService",
+    };
+
     private static final String LOGCAT = "/system/bin/logcat";
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final long POLL_INTERVAL_MS = 600L;
@@ -249,6 +288,10 @@ public final class LogcatPoller {
         // Crash reports are never optional: without them a guest that died is invisible.
         for (String crashTag : CRASH_TAGS) {
             command.add(crashTag + ":V");
+        }
+        // Engine classes that log with the platform logger; see ENGINE_TAGS.
+        for (String engineTag : ENGINE_TAGS) {
+            command.add(engineTag + ":V");
         }
         if (filter != null) {
             for (String tag : filter.watchedTags()) {

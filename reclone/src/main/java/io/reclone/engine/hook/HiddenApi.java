@@ -152,7 +152,11 @@ public final class HiddenApi {
     private static Status attemptUnsafe() {
         try {
             if (!HiddenApiBypass.isAvailable()) {
-                // Not an attempt: the mirrors did not match ART, so nothing was called.
+                // Not an attempt: the mirrors did not match ART, so nothing was called. The reason
+                // is the only thing that separates a wrong mirror from a renamed ART entry point,
+                // and those need opposite fixes, so never swallow it.
+                io.reclone.engine.diagnostics.Log.w(TAG,
+                        "Unsafe path unavailable: " + HiddenApiBypass.failureReason());
                 return Status.UNAVAILABLE;
             }
             sUnsafeAttempted = true;
@@ -162,6 +166,7 @@ public final class HiddenApi {
             return Status.UNAVAILABLE;
         } catch (Throwable throwable) {
             // The bypass is defensive already; this is the belt for a link-time surprise.
+            io.reclone.engine.diagnostics.Log.w(TAG, "Unsafe path threw: " + throwable);
             return Status.UNAVAILABLE;
         }
     }

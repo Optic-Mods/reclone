@@ -33,12 +33,13 @@ import io.reclone.engine.virtual.VirtualLaunchExtras;
  * <p>Every override degrades to the stock behaviour when the guest environment is not ready, so a
  * failed bootstrap produces a working (if less virtualized) activity rather than a crash.
  *
- * <p>Only methods that are part of the public SDK are overridden. {@code execStartActivity} is the
- * one that would let the engine route {@code requestPermissions} to the host's dialog, but it is
- * {@code @hide} on every release: overriding it compiles to nothing (a subclass method that the
- * framework never dispatches to) or fails to build. Permission <em>requests</em> therefore go to
- * the platform and are answered with a denial, while permission <em>decisions</em> stay fully
- * virtualized through {@link GuestPermissionState} and the package/activity/app-ops hooks.
+ * <p>Only methods that are part of the public SDK are overridden, and the list is short on
+ * purpose: {@code Instrumentation} exposes no {@code callActivityOnActivityResult}, and
+ * {@code execStartActivity} is {@code @hide} on every release, so overriding either compiles to
+ * nothing or fails the build. Permission <em>requests</em> are captured one layer deeper, in the
+ * {@code IActivityTaskManager} start hook, which hands them to {@link GuestPermissionRequests};
+ * permission <em>decisions</em> stay virtualized through {@code GuestPermissionState} and the
+ * package/activity/app-ops hooks.
  */
 public class GuestInstrumentation extends Instrumentation {
 
@@ -167,12 +168,6 @@ public class GuestInstrumentation extends Instrumentation {
     @Override
     public void callActivityOnUserLeaving(Activity activity) {
         super.callActivityOnUserLeaving(activity);
-    }
-
-    @Override
-    public void callActivityOnActivityResult(Activity activity, int requestCode, int resultCode,
-                                             Intent data) {
-        super.callActivityOnActivityResult(activity, requestCode, resultCode, data);
     }
 
     @Override

@@ -51,6 +51,13 @@ public final class TagFilter {
                 return true;
             }
         }
+        // Engine classes that write with the platform logger: still the engine's own output, and
+        // the poller already asks logcat for these tags, so ingest must not drop them again.
+        for (String engineTag : LogcatPoller.ENGINE_TAGS) {
+            if (engineTag.equals(tag)) {
+                return true;
+            }
+        }
         synchronized (lock) {
             if (watched.contains(tag)) {
                 return true;

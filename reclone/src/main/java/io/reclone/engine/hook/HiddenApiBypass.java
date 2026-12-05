@@ -1,5 +1,7 @@
 package io.reclone.engine.hook;
 
+import android.os.Build;
+
 import io.reclone.engine.diagnostics.Log;
 
 import java.lang.invoke.MethodHandle;
@@ -108,7 +110,11 @@ public final class HiddenApiBypass {
             Method getRuntime = findMethod(methods, "getRuntime", 0);
             Method setExemptions = findMethod(methods, "setHiddenApiExemptions", 1);
             if (getRuntime == null || setExemptions == null) {
-                Log.w(TAG, "bypass: VMRuntime entry points not present");
+                // Say what the walk DID see. Without the names, this line cannot distinguish "the
+                // offsets are wrong" from "this ART renamed the entry points", and those need
+                // opposite fixes.
+                Log.w(TAG, "bypass: VMRuntime entry points not present (walked "
+                        + methods.size() + " methods: " + names(methods) + ")");
                 return false;
             }
             getRuntime.setAccessible(true);
@@ -138,10 +144,21 @@ public final class HiddenApiBypass {
      * drifted after a platform update yields a short list rather than an exception.
      */
     public static List<Executable> getDeclaredMethods(Class<?> type) {
-        List<Executable> result = new ArrayList<>();
         if (type == null || !ensureInitialised() || !sReady) {
-            return result;
+            return new ArrayList<>();
         }
+        return walkDeclaredMethods(type);
+    }
+
+    /**
+     * The array walk itself, without the initialisation guard.
+     *
+     * <p>Split out so {@link #verifyOffsets()} can run it during initialisation, before
+     * {@code sReady} is set: calling {@link #getDeclaredMethods} from there would recurse into this
+     * class's own initialisation and never finish.
+     */
+    private static List<Executable> walkDeclaredMethods(Class<?> type) {
+        List<Executable> result = new ArrayList<>();
         if (type.isPrimitive() || type.isArray() || type.isInterface()) {
             return result;
         }
@@ -150,6 +167,7 @@ public final class HiddenApiBypass {
                     .unreflect(Mirrors.NeverCall.class.getDeclaredMethod("a"));
             long methods = getLong(type, sMethodsOffset);
             if (methods == 0L) {
+                Log.w(TAG, "bypass: no methods array for " + type.getName());
                 return result;
             }
             int count = getIntAt(methods);
@@ -220,6 +238,50 @@ public final class HiddenApiBypass {
         return null;
     }
 
+    /**
+     * Proves the derived offsets before anything is written through them.
+     *
+     * <p>{@code Mirrors.NeverCall} declares {@code a} and {@code b}, so a walk over its own method
+     * array must surface both. If it does not — a shifted list, a partial one, or nothing — the
+     * offsets do not describe this ART build, and going on would mean writing a bogus
+     * {@code ArtMethod} pointer into a live {@code MethodHandle}. That is not a recoverable Java
+     * exception: {@code revealDirect} dereferences the pointer, so a wrong offset takes the guest
+     * down as a native crash with no stack trace. Refusing here turns that into a readable line.
+     */
+    private static void verifyOffsets() {
+        List<Executable> probeMethods = walkDeclaredMethods(Mirrors.NeverCall.class);
+        if (!containsName(probeMethods, "a") || !containsName(probeMethods, "b")) {
+            throw new IllegalStateException("offset self-test failed on API "
+                    + Build.VERSION.SDK_INT + ": NeverCall walked as [" + names(probeMethods)
+                    + "] (size=" + sSize + " bias=" + sBias + " methods=" + sMethodsOffset + ")");
+        }
+    }
+
+    private static boolean containsName(List<Executable> methods, String name) {
+        for (Executable executable : methods) {
+            if (executable.getName().equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Comma-joined member names, bounded so a long list cannot flood the log. */
+    private static String names(List<Executable> methods) {
+        StringBuilder out = new StringBuilder();
+        int limit = Math.min(methods.size(), 24);
+        for (int i = 0; i < limit; i++) {
+            if (out.length() > 0) {
+                out.append(", ");
+            }
+            out.append(methods.get(i).getName());
+        }
+        if (methods.size() > limit) {
+            out.append(", ... (").append(methods.size() - limit).append(" more)");
+        }
+        return out.length() == 0 ? "none" : out.toString();
+    }
+
     private static boolean ensureInitialised() {
         if (sInitialised) {
             return sReady;
@@ -230,7 +292,12 @@ public final class HiddenApiBypass {
             }
             try {
                 deriveOffsets();
+                verifyOffsets();
                 sReady = true;
+                Log.i(TAG, "bypass: ready on API " + Build.VERSION.SDK_INT
+                        + " (size=" + sSize + " bias=" + sBias
+                        + " methods=" + sMethodsOffset + " art=" + sArtOffset
+                        + " info=" + sInfoOffset + " member=" + sMemberOffset + ")");
             } catch (Throwable throwable) {
                 sFailure = String.valueOf(throwable);
                 sReady = false;
