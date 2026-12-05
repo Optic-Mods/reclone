@@ -53,6 +53,13 @@ public interface GuestEnvironment {
     String proxyActivityClassName();
 
     /**
+     * Guest slot this process was reserved for (the {@code :guestN} index).
+     *
+     * <p>Needed to pick the right pool of spare proxy activities: they are declared per slot.
+     */
+    int slot();
+
+    /**
      * The guest {@code Context} handed to activities and the guest {@code Application}.
      *
      * <p>It reports the guest package, resources and data dirs, while every system-facing call

@@ -1136,7 +1136,30 @@ if 'getIntAt(' not in bypass:
 if re.search(r'getInt\(\s*methods\s*\)', bypass):
     problems.append('HiddenApiBypass reads the ArtMethod count with getInt(Object, long)')
 
-[Earlier new_content for tools/verify_static.sh (1275 chars, already written to disk). The module surface below may not show every signature you need — re-read with read_file before editing this file again, OR before importing/calling anything from it in another file. Do not recreate it from scratch and do not guess a function's parameters from memory.]
+# Without these keeps R8 reorders the mirrors in release builds and the Unsafe reads crash.
+for keep in ('-keep class io.reclone.engine.hook.HiddenApiBypass$Mirrors$* { *; }',
+             '-keepclassmembers class io.reclone.engine.hook.HiddenApiBypass$Mirrors$*'):
+    if keep not in consumer:
+        problems.append('consumer-rules.pro is missing: %s' % keep)
+
+# -dontoptimize/-dontshrink/-dontobfuscate are program-wide switches that take no argument. Given a
+# class spec they are a syntax error and R8 refuses to run at all ("Expected char '-'"), failing the
+# release build at :app:minifyReleaseWithR8. Per-class protection is -keep, which already disables
+# shrinking, optimisation and renaming for the kept members.
+for rule_file in ('reclone/consumer-rules.pro', 'app/proguard-rules.pro'):
+    try:
+        text = read(rule_file)
+    except OSError:
+        continue
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith('#'):
+            continue
+        match = re.match(r'-(?:dontoptimize|dontshrink|dontobfuscate)\s+\S', stripped)
+        if match:
+            problems.append('%s:%d: %s takes no argument; use -keep for that class'
+                            % (rule_file, number, match.group(0).split()[0]))
+
 
 # API 30+ is exactly where the native path is a dead end, so Unsafe has to be tried first there.
 if 'API_STRIPPED_ART = 30' not in facade:
@@ -1160,6 +1183,148 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'the hidden-API exemption chain regressed'; fi
 }
 
+check_guest_lifecycle() {
+    printf '== Guest lifecycle and permission requests\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+problems = []
+
+def read(rel):
+    path = os.path.join(root, rel)
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except OSError:
+        problems.append('missing file: %s' % rel)
+        return ''
+
+instrumentation = read('reclone/src/main/java/io/reclone/engine/runtime/guest/'
+                       'GuestInstrumentation.java')
+coordinator = read('reclone/src/main/java/io/reclone/engine/launch/LaunchCoordinator.kt')
+service = read('reclone/src/main/java/io/reclone/engine/runtime/GuestProcessService.kt')
+requests = read('reclone/src/main/java/io/reclone/engine/runtime/guest/'
+                'GuestPermissionRequests.java')
+atm_hook = read('reclone/src/main/java/io/reclone/engine/hook/hooks/'
+                'ActivityTaskManagerHook.java')
+am_hook = read('reclone/src/main/java/io/reclone/engine/hook/hooks/ActivityManagerHook.java')
+
+# A running app is not a late launch. sweep() runs from activeSessions(), which the app list
+# polls, so treating RUNNING as stale failed and stopped every guest older than the timeout.
+# Scoped to the sweep() body: LaunchStage.RUNNING also appears in onGuestDetached(), and matching
+# that occurrence would make this check pass while sweep() still killed live apps.
+sweep_at = coordinator.find('fun sweep()')
+sweep_body = coordinator[sweep_at:sweep_at + 900] if sweep_at >= 0 else ''
+if not sweep_body:
+    problems.append('LaunchCoordinator has no sweep() to inspect')
+elif 'LaunchStage.RUNNING' not in sweep_body:
+    problems.append('sweep() no longer exempts RUNNING sessions; polling the app list will '
+                    'fail and stop live guests')
+
+# The framework uses the PersistableBundle variants whenever a launch record carries one.
+for signature in ('callActivityOnCreate(Activity activity, Bundle icicle,',
+                  'callActivityOnPostCreate(Activity activity, Bundle icicle)',
+                  'callActivityOnRestoreInstanceState(Activity activity, Bundle state)',
+                  'callActivityOnResume(Activity activity)',
+                  'callActivityOnStart(Activity activity)',
+                  'callActivityOnStop(Activity activity)'):
+    if signature not in instrumentation:
+        problems.append('GuestInstrumentation does not override %s'
+                        % signature.split('(')[0])
+
+# Without a tracked resumed activity there is nowhere to deliver the permission answer.
+if 'GuestInstrumentation.currentActivity()' not in requests:
+    problems.append('GuestPermissionRequests does not target the resumed activity')
+
+if 'GuestPermissionRequests.deliver' not in service:
+    problems.append('the guest never delivers a permission result to the activity')
+
+if 'GuestPermissionRequests.setSink' not in service:
+    problems.append('the guest never installs the permission channel to the host')
+
+for name, text in (('ActivityTaskManagerHook', atm_hook), ('ActivityManagerHook', am_hook)):
+    if 'GuestPermissionRequests.tryHandle' not in text:
+        problems.append('%s lets requestPermissions reach the platform, which crashes the guest'
+                        % name)
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      every lifecycle entry point is wrapped; permission requests stay in the guest')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'the guest lifecycle or permission routing regressed'; fi
+}
+
+check_activity_redirect() {
+    printf '== In-guest activity redirect\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+problems = []
+
+def read(rel):
+    path = os.path.join(root, rel)
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except OSError:
+        problems.append('missing file: %s' % rel)
+        return ''
+
+interceptor = read('reclone/src/main/java/io/reclone/engine/hook/ActivityStartInterceptor.java')
+task_hook = read('reclone/src/main/java/io/reclone/engine/hook/hooks/ActivityTaskManagerHook.java')
+runtime = read('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java')
+catalog = read('reclone/src/main/java/io/reclone/engine/virtual/VirtualComponentCatalog.kt')
+generator = read('virtual-components/build.gradle')
+theme = read('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestTheme.java')
+instrumentation = read('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestInstrumentation.java')
+engine_gradle = read('reclone/build.gradle')
+
+# The redirect is only correct if it both swaps the component and clears the package: with the
+# package left set, the system resolves against the guest package and rejects our own component.
+if 'replacement.setComponent(proxy)' not in interceptor:
+    problems.append('ActivityStartInterceptor does not repoint the start onto a proxy component')
+if 'replacement.setPackage(null)' not in interceptor:
+    problems.append('ActivityStartInterceptor leaves the guest package on the intent')
+if 'PendingActivityPool.acquire' not in interceptor:
+    problems.append('ActivityStartInterceptor does not take a spare from the pool')
+
+# API 29+ starts go through ActivityTaskManager, not the IActivityManager hook.
+if 'IActivityTaskManagerSingleton' not in task_hook:
+    problems.append('ActivityTaskManagerHook does not wrap the task manager singleton')
+if 'new ActivityTaskManagerHook()' not in runtime:
+    problems.append('GuestRuntime does not install ActivityTaskManagerHook')
+
+# The proxies have to exist as real components, or the redirect targets an undeclared activity.
+if 'GuestProxyActivity${i}_${j}' not in generator:
+    problems.append(':virtual-components does not generate the spare proxy activities')
+if 'pendingActivityClassName' not in catalog:
+    problems.append('VirtualComponentCatalog has no pending-activity names')
+if 'VIRTUAL_PENDING_ACTIVITY_COUNT' not in engine_gradle:
+    problems.append(':reclone does not expose VIRTUAL_PENDING_ACTIVITY_COUNT')
+
+# Replacing mTheme is what removes the host status bar; setTheme only merges on top of it.
+if '"mTheme"' not in theme:
+    problems.append('GuestTheme does not replace Activity.mTheme')
+if 'GuestTheme.apply' not in instrumentation:
+    problems.append('GuestInstrumentation does not apply the guest theme')
+if 'PendingActivityPool.release' not in instrumentation:
+    problems.append('GuestInstrumentation never releases a spare proxy activity')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      in-guest starts land on spare proxies; the guest theme replaces the host one')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'the in-guest activity redirect regressed'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1176,6 +1341,8 @@ check_storage_layout
 check_source_syntax
 check_guest_application
 check_hidden_api
+check_guest_lifecycle
+check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

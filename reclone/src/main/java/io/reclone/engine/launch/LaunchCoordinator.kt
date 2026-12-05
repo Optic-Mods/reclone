@@ -175,6 +175,13 @@ class LaunchCoordinator(
         sessions.stale(STALE_TIMEOUT_MS).forEach { info ->
             val session = sessions.find(info.sessionId) ?: return@forEach
             if (session.isTerminal) return@forEach
+            // Only a launch that never reached RUNNING can be "late". A running app stops
+            // updating its stage, so it looks stale forever — and this method is called from
+            // activeSessions(), which the app list polls. Every running guest older than the
+            // timeout was therefore failed, and failing releases the slot, which calls
+            // stopService() on the guest's process service and kills the app. That is what made
+            // an app die as soon as the user returned to ReClone (minimising the guest).
+            if (session.stage == LaunchStage.RUNNING) return@forEach
             fail(session.id, "The virtual app did not start in time")
         }
         sessions.pruneTerminal(TERMINAL_RETENTION_MS)

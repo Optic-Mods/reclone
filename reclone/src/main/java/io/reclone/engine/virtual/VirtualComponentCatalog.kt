@@ -20,7 +20,36 @@ object VirtualComponentCatalog {
     /** Number of guest slots compiled into the app. */
     val slotCount: Int get() = BuildConfig.VIRTUAL_SLOT_COUNT
 
+    /**
+     * Spare proxy activities per slot, used to host activity starts that happen *inside* a guest.
+     *
+     * An app that opens its own second screen (an ad's fullscreen view, a settings page) calls
+     * `startActivity` with its own component name. Left alone, that intent reaches the real
+     * `ActivityTaskManager`, which resolves it against the *installed* package and rejects it with
+     * "not exported from uid ..." (or, worse, opens the real app). The start is redirected onto one
+     * of these spares instead, so the screen appears inside the guest process.
+     *
+     * They are separate classes per slot rather than one reused class because the engine has to
+     * know which redirect each running activity corresponds to; a distinct component name is that
+     * identity.
+     */
+    val pendingActivityCount: Int get() = BuildConfig.VIRTUAL_PENDING_ACTIVITY_COUNT
+
     fun isValidSlot(slot: Int): Boolean = slot in 0 until slotCount
+
+    fun isValidPendingIndex(index: Int): Boolean = index in 0 until pendingActivityCount
+
+    /**
+     * Nth spare proxy activity of a slot, e.g. `GuestProxyActivity0_2`.
+     *
+     * @param index within `0 until pendingActivityCount`
+     */
+    fun pendingActivityClassName(slot: Int, index: Int): String =
+        "$COMPONENT_PACKAGE.GuestProxyActivity${slot}_$index"
+
+    /** True for any spare proxy activity name, in any slot. */
+    fun isPendingActivity(className: String): Boolean =
+        className.startsWith("$COMPONENT_PACKAGE.GuestProxyActivity") && className.contains('_')
 
     fun processName(slot: Int): String = "$PROCESS_PREFIX$slot"
 

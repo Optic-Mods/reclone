@@ -9,7 +9,9 @@ import android.content.res.Resources;
 import android.os.Bundle;
 
 import io.reclone.engine.diagnostics.Log;
+import io.reclone.engine.hook.ActivityStartInterceptor;
 import io.reclone.engine.hook.QuietReflector;
+import io.reclone.engine.virtual.PendingActivityPool;
 import io.reclone.engine.virtual.VirtualLaunchExtras;
 
 /**
@@ -42,6 +44,21 @@ public class GuestInstrumentation extends Instrumentation {
 
     private static final String TAG = "ReCloneGuest";
 
+    /**
+     * Activity currently in the resumed state.
+     *
+     * <p>Permission requests are answered by the host and delivered back asynchronously, long
+     * after the call that started them; this is how the result finds the activity that asked.
+     * Weak, because a guest activity must never be kept alive by the engine.
+     */
+    private static volatile java.lang.ref.WeakReference<Activity> sResumed;
+
+    /** The activity that most recently resumed, or {@code null} when none is alive. */
+    public static Activity currentActivity() {
+        java.lang.ref.WeakReference<Activity> reference = sResumed;
+        return reference != null ? reference.get() : null;
+    }
+
     @Override
     public Activity newActivity(ClassLoader cl, String className, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
@@ -63,6 +80,119 @@ public class GuestInstrumentation extends Instrumentation {
     public void callActivityOnCreate(Activity activity, Bundle icicle) {
         applyGuestConfiguration(activity);
         super.callActivityOnCreate(activity, icicle);
+    }
+
+    /**
+     * Variant the framework uses when the launch record carries a persistent state.
+     *
+     * <p>Missing this override was a silent hole: {@code ActivityThread} picks this form whenever
+     * {@code persistentState} is non-null, and because it did not exist here the guest classloader,
+     * resources, theme and application were never applied to that activity at all.
+     */
+    @Override
+    public void callActivityOnCreate(Activity activity, Bundle icicle,
+                                     android.os.PersistableBundle persistentState) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnCreate(activity, icicle, persistentState);
+    }
+
+    @Override
+    public void callActivityOnPostCreate(Activity activity, Bundle icicle) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnPostCreate(activity, icicle);
+    }
+
+    @Override
+    public void callActivityOnPostCreate(Activity activity, Bundle icicle,
+                                         android.os.PersistableBundle persistentState) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnPostCreate(activity, icicle, persistentState);
+    }
+
+    @Override
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle state) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnRestoreInstanceState(activity, state);
+    }
+
+    @Override
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle state,
+                                                   android.os.PersistableBundle persistentState) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnRestoreInstanceState(activity, state, persistentState);
+    }
+
+    @Override
+    public void callActivityOnStart(Activity activity) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnStart(activity);
+    }
+
+    @Override
+    public void callActivityOnRestart(Activity activity) {
+        applyGuestConfiguration(activity);
+        super.callActivityOnRestart(activity);
+    }
+
+    @Override
+    public void callActivityOnResume(Activity activity) {
+        // Re-applied because an activity can come back from the stopped state after the guest
+        // runtime replaced its base context, and a stale host theme would repaint the black bars.
+        applyGuestConfiguration(activity);
+        sResumed = new java.lang.ref.WeakReference<>(activity);
+        super.callActivityOnResume(activity);
+    }
+
+    @Override
+    public void callActivityOnPause(Activity activity) {
+        super.callActivityOnPause(activity);
+    }
+
+    @Override
+    public void callActivityOnStop(Activity activity) {
+        super.callActivityOnStop(activity);
+    }
+
+    @Override
+    public void callActivityOnSaveInstanceState(Activity activity, Bundle state) {
+        super.callActivityOnSaveInstanceState(activity, state);
+    }
+
+    @Override
+    public void callActivityOnSaveInstanceState(Activity activity, Bundle state,
+                                                android.os.PersistableBundle persistentState) {
+        super.callActivityOnSaveInstanceState(activity, state, persistentState);
+    }
+
+    @Override
+    public void callActivityOnUserLeaving(Activity activity) {
+        super.callActivityOnUserLeaving(activity);
+    }
+
+    @Override
+    public void callActivityOnActivityResult(Activity activity, int requestCode, int resultCode,
+                                             Intent data) {
+        super.callActivityOnActivityResult(activity, requestCode, resultCode, data);
+    }
+
+    @Override
+    public void callActivityOnDestroy(Activity activity) {
+        java.lang.ref.WeakReference<Activity> reference = sResumed;
+        if (reference != null && reference.get() == activity) {
+            sResumed = null;
+        }
+        super.callActivityOnDestroy(activity);
+        // Give the spare proxy back so a long-running guest does not exhaust the pool.
+        try {
+            Intent intent = activity.getIntent();
+            String proxy = intent != null
+                    ? intent.getStringExtra(ActivityStartInterceptor.PROXY_COMPONENT) : null;
+            if (proxy != null) {
+                PendingActivityPool.release(proxy);
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "cannot release a pending activity", error);
+        }
     }
 
     @Override
@@ -115,12 +245,34 @@ public class GuestInstrumentation extends Instrumentation {
             if (resources != null) {
                 QuietReflector.setField(activity, "mResources", resources);
             }
-            int theme = environment.themeResource();
-            if (theme != 0) {
-                activity.setTheme(theme);
-            }
+            String guestClass = VirtualLaunchExtras.guestActivity(activity.getIntent());
+            GuestTheme.apply(activity, environment, guestClass);
+            // The guest created this intent with its own component; the framework only ever saw
+            // the proxy one. Give the app back the intent it built, so getIntent().getComponent()
+            // does not expose the redirect.
+            restoreOriginalComponent(activity);
         } catch (Throwable error) {
             Log.w(TAG, "cannot apply guest resources to " + activity.getClass().getName(), error);
         }
+    }
+
+    /**
+     * Puts the guest's own component back on the intent the activity carries.
+     *
+     * <p>The redirect replaced it with a proxy component; without this, {@code getIntent()
+     * .getComponent()} would hand the app a component from the host package, which some SDKs
+     * compare against their own (to detect being launched from a notification, for example).
+     * The activity is already attached, so only its private intent is touched — not the launch
+     * record the framework still needs.
+     */
+    private void restoreOriginalComponent(Activity activity) {
+        Intent launched = activity.getIntent();
+        ComponentName original = ActivityStartInterceptor.originalComponent(launched);
+        if (original == null) {
+            return;
+        }
+        Intent restored = new Intent(launched);
+        restored.setComponent(original);
+        activity.setIntent(restored);
     }
 }

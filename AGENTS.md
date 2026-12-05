@@ -21,6 +21,13 @@
   a *second* comment that needs its own `*/`, so one such line swallows the rest of the file and CI
   reports `Unclosed comment` plus a dozen unrelated `Unresolved reference`s. Never write `/` `*`
   adjacently inside a KDoc or comment; `check_source_syntax` models the nesting and fails on it.
+- **ProGuard/R8 keep rules live in `reclone/consumer-rules.pro`, not `reclone/proguard-rules.pro`.**
+  `:reclone`'s own release build runs with `minifyEnabled false`, so its `proguard-rules.pro` is
+  inert; only the consumer rules are applied by `:app`'s minified build. `-dontoptimize`,
+  `-dontshrink` and `-dontobfuscate` are **program-wide switches that take no class argument** —
+  writing `-dontoptimize class X` is a parse error that fails the whole release build in
+  `:app:minifyReleaseWithR8` with `Expected char '-'`. Use `-keep` (it already disables shrinking,
+  optimisation and renaming for the kept members). `check_hidden_api` rejects the targeted form.
 
 ## Module layout
 

@@ -22,6 +22,12 @@ plugins {
 
 def slotCount = (rootProject.findProperty('virtualSlotCount') ?: '24').toString().toInteger()
 
+// Spare proxy activities per slot. Every activity a guest starts for itself is redirected onto one
+// of these, so nested screens (an ad's fullscreen view, a settings page) open inside the guest
+// process instead of reaching the installed app. Must match :reclone's BuildConfig value.
+def pendingCount = (rootProject.findProperty('virtualPendingActivityCount') ?: '4')
+        .toString().toInteger()
+
 def generatedRoot = new File(layout.buildDirectory.get().asFile, 'generated/virtualComponents')
 def generatedJavaDir = new File(generatedRoot, 'java')
 def generatedManifestFile = new File(generatedRoot, 'AndroidManifest.xml')
@@ -37,6 +43,16 @@ package io.reclone.virtual.components;
 public final class GuestProxyActivity${i} extends io.reclone.engine.runtime.proxy.ProxyActivity {
 }
 """
+        for (int j = 0; j < pendingCount; j++) {
+            new File(packageDir, "GuestProxyActivity${i}_${j}.java").text = """\
+package io.reclone.virtual.components;
+
+/** Generated: spare proxy activity ${j} of :guest${i}. Do not edit. */
+public final class GuestProxyActivity${i}_${j}
+        extends io.reclone.engine.runtime.proxy.PendingProxyActivity {
+}
+"""
+        }
         new File(packageDir, "GuestProxyService${i}.java").text = """\
 package io.reclone.virtual.components;
 
@@ -77,6 +93,20 @@ def renderManifest = { int slots ->
             android:taskAffinity="\${applicationId}.guest${i}"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+""")
+        for (int j = 0; j < pendingCount; j++) {
+            builder.append("""\
+        <activity
+            android:name="io.reclone.virtual.components.GuestProxyActivity${i}_${j}"
+            android:process=":guest${i}"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="\${applicationId}.guest${i}"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+""")
+        }
+        builder.append("""\
         <service
             android:name="io.reclone.virtual.components.GuestProxyService${i}"
             android:process=":guest${i}"

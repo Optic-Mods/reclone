@@ -9,6 +9,7 @@ import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.ipc.IGuestCallback
 import io.reclone.engine.ipc.IGuestProcess
 import io.reclone.engine.ipc.PermissionRequest
+import io.reclone.engine.runtime.guest.GuestPermissionRequests
 import io.reclone.engine.runtime.guest.GuestPermissionState
 
 /**
@@ -18,6 +19,9 @@ import io.reclone.engine.runtime.guest.GuestPermissionState
 open class GuestProcessService : Service() {
 
     private var processInfo = GuestProcessInfo(-1, "", 0, Process.myPid(), "", "")
+
+    /** Launch session this process serves; the host keys permission requests on it. */
+    private var sessionId = -1
 
     private val guestBinder = object : IGuestProcess.Stub() {
         override fun getSlotId(): Int = processInfo.slotId
@@ -58,6 +62,10 @@ open class GuestProcessService : Service() {
             // The decision lands in the guest's own state; every later permission check is answered
             // from there by the package/activity/app-ops hooks, so it is enforced for the session.
             GuestPermissionState.apply(permissions, grantResults)
+            // ...and it is handed to the activity that asked, so the app's
+            // onRequestPermissionsResult actually runs. Without this the guest recorded the answer
+            // but the app waited forever for a callback it never received.
+            GuestPermissionRequests.deliver(requestId, permissions, grantResults)
             Log.i(TAG, "permission decision for request $requestId applied in the guest")
         }
 
@@ -83,6 +91,7 @@ open class GuestProcessService : Service() {
         val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
         // Slot 0 is a real slot: the index is 0-based, so only a missing extra (-1) is invalid.
         if (slotId < 0) return START_NOT_STICKY
+        sessionId = intent.getIntExtra(GuestProcessContract.EXTRA_SESSION_ID, -1)
 
         // GuestProcessInfo is a Java parcelable: positional args only.
         processInfo = GuestProcessInfo(
@@ -93,6 +102,12 @@ open class GuestProcessService : Service() {
             intent.getStringExtra(EXTRA_PROCESS_NAME).orEmpty(),
             intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         )
+        // Makes the host's permission dialog reachable from guest code: the activity-start hook
+        // hands a requestPermissions() call to GuestPermissionRequests, which sends it here and
+        // over the existing binder to the host.
+        GuestPermissionRequests.setSink { requestId, permissions ->
+            guestBinder.onPermissionRequest(sessionId, requestId, permissions)
+        }
         // An exception here would be an uncaught one on the main thread, and the platform answers
         // that by killing the guest process: the host would report "The virtual process stopped
         // unexpectedly" with nothing to act on. Report and stop instead.
@@ -111,6 +126,7 @@ open class GuestProcessService : Service() {
     override fun onBind(intent: Intent?): IBinder = guestBinder
 
     override fun onDestroy() {
+        GuestPermissionRequests.clear()
         VirtualFramework.shutdown(this)
         super.onDestroy()
     }

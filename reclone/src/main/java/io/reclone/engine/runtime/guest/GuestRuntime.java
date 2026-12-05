@@ -37,6 +37,7 @@ import io.reclone.engine.hook.HiddenApi;
 import io.reclone.engine.hook.QuietReflector;
 import io.reclone.engine.hook.HookManager;
 import io.reclone.engine.hook.hooks.ActivityManagerHook;
+import io.reclone.engine.hook.hooks.ActivityTaskManagerHook;
 import io.reclone.engine.hook.hooks.AppOpsHook;
 import io.reclone.engine.hook.hooks.ContextHook;
 import io.reclone.engine.hook.hooks.HandlerCallbackHook;
@@ -837,6 +838,10 @@ public final class GuestRuntime implements GuestEnvironment {
         // from decisions the host has already recorded.
         manager.add(new PackageManagerHook());
         manager.add(new ActivityManagerHook());
+        // API 29+ routes every activity start through ActivityTaskManager, a different singleton
+        // from the IActivityManager one above; without this, in-guest starts escape to the real
+        // installed package.
+        manager.add(new ActivityTaskManagerHook());
         manager.add(new AppOpsHook());
         manager.installAll(Build.VERSION.SDK_INT);
         Log.i(TAG, "hooks active: " + manager.installedCount()
@@ -937,7 +942,16 @@ public final class GuestRuntime implements GuestEnvironment {
 
     @Override
     public boolean isProxyComponent(android.content.ComponentName component) {
-        return component != null && proxyActivityClassName.equals(component.getClassName());
+        if (component == null || !hostPackageName.equals(component.getPackageName())) {
+            return false;
+        }
+        String className = component.getClassName();
+        // The per-slot proxy hosts the launch from the host, and the spares host the activities
+        // the guest starts for itself; both are "our" components and must be rewritten the same
+        // way, or a redirected start would reach the process and be finished as un-rewritten.
+        return proxyActivityClassName.equals(className)
+                || io.reclone.engine.virtual.VirtualComponentCatalog.INSTANCE
+                        .isPendingActivity(className);
     }
 
     public int slot() {

@@ -12,11 +12,17 @@ android {
     // manifest can never disagree about how many :guestN processes exist.
     def virtualSlotCount = (rootProject.findProperty('virtualSlotCount') ?: '24').toString().toInteger()
 
+    // Spare proxy activities per slot, for activity starts that happen inside a guest. Must match
+    // :virtual-components, which generates them from the same property.
+    def virtualPendingActivityCount =
+            (rootProject.findProperty('virtualPendingActivityCount') ?: '4').toString().toInteger()
+
     defaultConfig {
         minSdk rootProject.ext.minSdkVersion
         targetSdk rootProject.ext.targetSdkVersion
 
         buildConfigField 'int', 'VIRTUAL_SLOT_COUNT', "$virtualSlotCount"
+        buildConfigField 'int', 'VIRTUAL_PENDING_ACTIVITY_COUNT', "$virtualPendingActivityCount"
 
         // Same list as abiFilters below, exposed to the runtime. The installer must refuse an APK
         // whose native code only covers an ABI this build does not ship: on an x86 emulator the

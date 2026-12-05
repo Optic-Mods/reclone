@@ -7,12 +7,14 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 
+import io.reclone.engine.hook.ActivityStartInterceptor;
 import io.reclone.engine.hook.CallingPackageRewriter;
 import io.reclone.engine.hook.ClassInvocationStub;
 import io.reclone.engine.hook.Hooks;
 import io.reclone.engine.hook.MethodHook;
 import io.reclone.engine.hook.QuietReflector;
 import io.reclone.engine.runtime.guest.GuestEnvironment;
+import io.reclone.engine.runtime.guest.GuestPermissionRequests;
 import io.reclone.engine.runtime.guest.GuestPermissionState;
 
 /**
@@ -38,16 +40,36 @@ public final class ActivityManagerHook extends ClassInvocationStub {
 
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        // Permission requests are consumed first: they arrive as an activity start of the
+        // permission controller, which belongs to another UID, so letting them through crashes the
+        // guest with "not exported from uid" and never produces a callback for the app.
+        if (ActivityStartInterceptor.isStartCall(method.getName())) {
+            Integer handled = GuestPermissionRequests.tryHandle(args);
+            if (handled != null) {
+                return handled;
+            }
+        }
         GuestEnvironment environment = GuestEnvironment.Holder.get();
-        if (environment != null
-                // Before Q the second argument of getContentProvider is the provider authority,
-                // not the calling package; there is no caller name to rewrite.
-                && (!"getContentProvider".equals(method.getName())
-                    || Build.VERSION.SDK_INT >= 29)) {
-            CallingPackageRewriter.rewrite(args, environment.packageName(),
-                    environment.hostPackageName(), method.getName());
+        if (environment != null) {
+            if (!"getContentProvider".equals(method.getName()) || Build.VERSION.SDK_INT >= 29) {
+                callingPackageRewritten(args, method, environment);
+            }
+            // API 28 launches still go through IActivityManager, so the redirect has to run here
+            // as well; on 29+ ActivityTaskManagerHook owns it.
+            if (Build.VERSION.SDK_INT < 29
+                    && ActivityStartInterceptor.isStartCall(method.getName())) {
+                ActivityStartInterceptor.intercept(args, environment);
+            }
         }
         return super.invoke(proxy, method, args);
+    }
+
+    private static void callingPackageRewritten(Object[] args, Method method,
+                                                GuestEnvironment environment) {
+        // Before Q the second argument of getContentProvider is the provider authority,
+        // not the calling package; there is no caller name to rewrite.
+        CallingPackageRewriter.rewrite(args, environment.packageName(),
+                environment.hostPackageName(), method.getName());
     }
 
     @Override
