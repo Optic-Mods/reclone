@@ -52,9 +52,16 @@ blank window.
 
 | Guest sees | Real location |
 | --- | --- |
-| `/data/data/<pkg>`, `/data/user/0/<pkg>`, `/data/user_de/0/<pkg>` | `files/virtual/<user>/<pkg>/data` |
-| `/data/app/<pkg>` | the installed APK's directory |
-| `/storage/emulated/0/Android/{data,obb}/<pkg>` | `files/virtual/<user>/<pkg>/external` |
+| `/data/data/<pkg>`, `/data/user/<uid>/<pkg>` | `blackbox/data/user/<uid>/<pkg>` |
+| `/data/user_de/<uid>/<pkg>` | `blackbox/data/user_de/<uid>/<pkg>` |
+| `/data/app/<pkg>` | `blackbox/data/app/<pkg>` (base APK, splits and `lib/`) |
+| `/storage/emulated/0/Android/{data,obb}/<pkg>` | `blackbox/external/<uid>/<pkg>` |
+
+The on-disk shape is BlackBox's (`core/env/BEnvironment.java`), not an engine-specific one:
+`data/app/<pkg>` holds `base.apk`, `split/<splitName>.apk`, `lib/*.so` and `package.conf`; the data
+directories hold `files/`, `cache/`, `databases/` and `lib/`. That matters because app code reasons
+about those paths (`getFilesDir().getParentFile()`, `ApplicationInfo.dataDir`) and because the app
+directory is shared between virtual users while the data directories are per user.
 
 Rules are longest-prefix-wins, only apply to absolute paths, and never touch host-owned paths
 (explicit whitelist). `/proc/self/maps` and `/proc/self/cmdline` are redirected to sanitised copies
@@ -93,6 +100,37 @@ Installation therefore runs in two passes:
 Both paths share `LaunchRewriter`, so the launch is identical whichever one installed. The fallback
 reports a bit mask (1 = handler callback, 2 = instrumentation); a mask of 0 means launches will not
 be rewritten and the proxy activity runs instead.
+
+## Split APKs
+
+A modern Play install is a set: `base.apk` plus `split_config.<abi>.apk`,
+`split_config.<density>.apk` and language splits. The config splits carry resources and the ABI
+split usually carries the `.so` files, so a base-only clone fails with
+`Resources$NotFoundException` or `UnsatisfiedLinkError`.
+
+The installer copies every split into `blackbox/data/app/<pkg>/split/<splitName>.apk`, records the
+set in `package.conf` and in `VirtualAppInfo.splitApkPaths`/`splitNames`, and extracts native
+libraries from the base **and** every split. `GuestRuntime` builds one `PathClassLoader` over the
+whole set, calls `AssetManager.addAssetPath` for each split before creating `Resources`, and fills
+`ApplicationInfo.splitSourceDirs`/`splitNames`. Cloning a host app copies the splits the device
+already has (`ApplicationInfo.splitSourceDirs`); `InstallSource.ApkUri` accepts `splitUris`.
+
+## Diagnostics
+
+The engine log is in memory only (`LogStore`, a 4000-line ring) and the transport is **logcat**:
+every process prints into logcat under the single tag `RCL` as `label|tag|message`, the host
+appends its own lines to the store directly, and `LogcatPoller` (a `HandlerThread` re-posting a
+~600 ms dump) reads that tag back and merges the `:guestN` lines. logcat already restricts an app
+to entries written by its own UID, and every guest process shares the host UID, so no permission
+and no IPC of our own is involved. A failed poll degrades to "engine lines only" and is reported in
+`Log.describe()`, never as an exception.
+
+`TagFilter` is the whitelist: `RCL` is always collected, and further tags are added with
+`Log.watchTag("SomeTag")` (a trailing `*` is a prefix match). That is how a virtualized app's own
+logcat output becomes visible in the Debug tab without capturing the device log.
+
+A native line reaches the same path through `reclone::logLine` → `NativeLog.java` →
+`Log.println`, never through `__android_log_print` directly.
 
 ## Permissions
 
@@ -138,6 +176,13 @@ mutates tracked sources, conflicts with the manifest merger, and creates merge c
   The proxy components exist so the process namespace and the component table are in place, but
   only activities are launched into the guest.
 - Guest `ContentProvider`s declared in a virtual APK are not installed.
+- `ActivityThread.mBoundApplication` and `mInitialApplication` are not replaced, and
+  `LoadedApk.mApplicationInfo` still describes the host: an app that calls
+  `getApplicationInfo()`/`getPackageManager().getPackageInfo(getPackageName())` sees the host's
+  metadata. BlackBox rewrites both (`BActivityThread.handleBindApplication`); see
+  `docs/BLACKBOX_COMPARISON.md` §1 rows 5/10/11/12.
+- `VMRuntime.setTargetSdkVersion` is not applied for the guest, so runtime behaviour follows the
+  host's `targetSdkVersion`.
 - Multi-user virtual profiles beyond user id 0 are modelled but not exercised.
 - Native libraries that depend on a specific load order or on `System.loadLibrary` from a
   secondary classloader may still fail; `nativeLoad` redirection covers the common case.

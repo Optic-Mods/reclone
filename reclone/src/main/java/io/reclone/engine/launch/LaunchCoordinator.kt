@@ -83,6 +83,10 @@ class LaunchCoordinator(
         val registrySlot = slot.id.removePrefix("slot-").toIntOrNull() ?: -1
         sessions.attachProcess(session.id, registrySlot, 0, slot.processName)
         val info = publish(session.id, LaunchStage.STARTING_PROCESS)
+        // Logcat is shared: the virtualized app's own lines are only collected once its tag is
+        // handed to the logger, so an app that logs under its package name shows up in the Debug
+        // tab from the first launch on. Arbitrary tags are added with Log.watchTag().
+        Log.watchTag(packageName)
         Log.i(TAG, "launch ${session.id} $packageName -> ${slot.processName}")
         return info
     }

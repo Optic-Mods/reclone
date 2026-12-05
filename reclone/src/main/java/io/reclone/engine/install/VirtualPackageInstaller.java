@@ -34,18 +34,26 @@ import io.reclone.engine.api.VirtualAppStatus;
 import io.reclone.engine.diagnostics.Log;
 
 /**
- * Copies the APK of a virtual app into engine-owned storage and extracts the metadata the guest
- * runtime needs (launch component, requested permissions, label, version).
+ * Copies the APK set of a virtual app into engine-owned storage and extracts the metadata the
+ * guest runtime needs (launch component, requested permissions, label, version, splits).
  *
- * <p>A virtual app is only considered installed once its APK exists under
- * {@link VirtualPackageLayout#getApkFile()} and can be parsed again from there. Every failure path
- * removes the partially written directory, so a broken install is never left behind and never
- * becomes launchable.
+ * <p>The layout is BlackBox's (`VirtualPackageLayout`): the app lives in `blackbox/data/app/<pkg>`
+ * and the guest data in `blackbox/data/user/<uid>/<pkg>`. A virtual app is only considered
+ * installed once `base.apk` exists under {@link VirtualPackageLayout#getApkFile()} and can be
+ * parsed again from there. Every failure path removes the partially written directory, so a broken
+ * install is never left behind and never becomes launchable.
+ *
+ * <p><b>Split APKs are first class.</b> BlackBox copies one `base.apk` and follows
+ * {@code NativeUtils.copyNativeLib} on that single file. A modern Play app is distributed as
+ * `base` + `split_config.<abi>` + `split_config.<density>` + language splits, where the resources
+ * live in the config splits and the {@code .so} files usually live in the ABI split — which is why
+ * such apps fail there with {@code Resources$NotFoundException} or {@code UnsatisfiedLinkError}.
+ * This installer copies every split into `data/app/<pkg>/split/<splitName>.apk`, records the set
+ * in `package.conf`, and extracts native libraries from the base <em>and</em> every split.
  */
 public final class VirtualPackageInstaller {
 
     private static final String TAG = "VirtualInstall";
-    private static final String ROOT_DIR = "engine-files";
 
     private static final int BUFFER_SIZE = 8192;
 
@@ -54,11 +62,40 @@ public final class VirtualPackageInstaller {
 
     public VirtualPackageInstaller(Context context) {
         this.context = context;
-        this.root = new File(context.getFilesDir(), ROOT_DIR);
+        this.root = VirtualPackageLayout.rootFor(context.getCacheDir());
+    }
+
+    /** `blackbox/` — exposed so the engine can migrate records from the old layout. */
+    public File root() {
+        return root;
     }
 
     public VirtualPackageLayout layout(String packageName, int userId) {
         return new VirtualPackageLayout(root, userId, packageName);
+    }
+
+    /**
+     * Moves an install written by a pre-`blackbox` build into the current layout.
+     *
+     * @return the layout as it is on disk now; `null` when nothing is installed for this app
+     */
+    public VirtualPackageLayout migrate(String packageName, int userId) {
+        if (!VirtualPackageLayout.Companion.isSafePackageName(packageName)) {
+            return null;
+        }
+        VirtualPackageLayout layout = layout(packageName, userId);
+        File legacy = new File(
+                VirtualPackageLayout.legacyUserRoot(context.getFilesDir(), userId), packageName);
+        if (!legacy.isDirectory()) {
+            return layout.isInstalled() ? layout : null;
+        }
+        if (!layout.migrateFrom(legacy)) {
+            Log.w(TAG, "could not migrate the old install of " + packageName);
+            return layout.isInstalled() ? layout : null;
+        }
+        Log.i(TAG, "migrated " + packageName + " from " + legacy + " to " + layout.getApkFile());
+        // The APK was moved; the copy in the old tree no longer exists.
+        return layout.isInstalled() ? layout : null;
     }
 
     public InstallOutcome install(InstallSource source, int userId) {
@@ -66,7 +103,8 @@ public final class VirtualPackageInstaller {
             return installHostPackage(((InstallSource.HostPackage) source).getPackageName(), userId);
         }
         if (source instanceof InstallSource.ApkUri) {
-            return installApkUri(((InstallSource.ApkUri) source).getUri(), userId);
+            InstallSource.ApkUri apkUri = (InstallSource.ApkUri) source;
+            return installApkUri(apkUri.getUri(), apkUri.getSplitUris(), userId);
         }
         return new InstallOutcome(false, "Unsupported install source");
     }
@@ -89,7 +127,9 @@ public final class VirtualPackageInstaller {
                 layout.getDataDir(),
                 layout.getFilesDir(),
                 layout.getCacheDir(),
-                layout.getDatabasesDir()
+                layout.getDatabasesDir(),
+                layout.getDataLibDir(),
+                layout.getDeDataDir()
         };
         for (File directory : directories) {
             if (directory.exists() && !deleteRecursively(directory)) {
@@ -99,6 +139,7 @@ public final class VirtualPackageInstaller {
                 return false;
             }
         }
+        // The apk itself stays: clearing data must not turn the app back into "not installed".
         return true;
     }
 
@@ -116,48 +157,95 @@ public final class VirtualPackageInstaller {
         if (!apk.isFile()) {
             return new InstallOutcome(false, "Application APK is not readable");
         }
-        String launcher = launcherComponentForInstalledPackage(packageName);
-        return copyIntoPlace(packageName, userId, apk, launcher);
-    }
-
-    private InstallOutcome installApkUri(String uriString, int userId) {
-        Uri uri = Uri.parse(uriString);
-        File source;
-        if (uri.getScheme() == null || "file".equals(uri.getScheme())) {
-            source = new File(uri.getPath() == null ? "" : uri.getPath());
-        } else {
-            File temp = new File(context.getCacheDir(), "incoming-" + System.nanoTime() + ".apk");
-            try (InputStream stream = context.getContentResolver().openInputStream(uri)) {
-                if (stream == null) {
-                    return new InstallOutcome(false, "APK could not be opened");
+        // A cloned app is usually a split install on the device already. Without this the clone
+        // would silently be the base APK alone, which is exactly the case that fails at runtime.
+        List<SplitSource> splits = new ArrayList<>();
+        String[] splitDirs = info.splitSourceDirs;
+        String[] splitNames = info.splitNames;
+        if (splitDirs != null) {
+            for (int index = 0; index < splitDirs.length; index++) {
+                if (splitDirs[index] == null) {
+                    continue;
                 }
-                try (OutputStream output = new FileOutputStream(temp)) {
-                    copy(stream, output);
-                }
-                source = temp;
-            } catch (Exception error) {
-                deleteRecursively(temp);
-                return new InstallOutcome(false, "APK could not be read: " + error.getMessage());
+                String hint = splitNames != null && index < splitNames.length
+                        ? splitNames[index]
+                        : "";
+                splits.add(new SplitSource(new File(splitDirs[index]), hint));
             }
         }
-        if (!source.isFile() || source.length() == 0L) {
-            return new InstallOutcome(false, "APK file is empty or missing");
+        String launcher = launcherComponentForInstalledPackage(packageName);
+        return copyIntoPlace(packageName, userId, apk, splits, launcher);
+    }
+
+    private InstallOutcome installApkUri(String uriString, List<String> splitUris, int userId) {
+        List<File> temporaries = new ArrayList<>();
+        File base;
+        try {
+            base = materialize(uriString, "incoming", temporaries);
+        } catch (Exception error) {
+            return new InstallOutcome(false, "APK could not be read: " + error.getMessage());
         }
-        String packageName = readPackageName(source);
-        if (packageName == null) {
-            return new InstallOutcome(false, "File is not a valid APK");
+        if (base == null) {
+            return new InstallOutcome(false, "APK could not be opened");
         }
-        InstallOutcome outcome = copyIntoPlace(packageName, userId, source, "");
-        if (source.getAbsolutePath().startsWith(context.getCacheDir().getAbsolutePath())) {
-            deleteRecursively(source);
+        List<SplitSource> splits = new ArrayList<>();
+        try {
+            if (splitUris != null) {
+                for (int index = 0; index < splitUris.size(); index++) {
+                    File split = materialize(splitUris.get(index), "split" + index, temporaries);
+                    if (split == null) {
+                        continue;
+                    }
+                    splits.add(new SplitSource(split, ""));
+                }
+            }
+            if (!base.isFile() || base.length() == 0L) {
+                return new InstallOutcome(false, "APK file is empty or missing");
+            }
+            String packageName = readPackageName(base);
+            if (packageName == null) {
+                return new InstallOutcome(false, "File is not a valid APK");
+            }
+            return copyIntoPlace(packageName, userId, base, splits, "");
+        } finally {
+            for (File temporary : temporaries) {
+                deleteRecursively(temporary);
+            }
         }
-        return outcome;
+    }
+
+    /**
+     * Resolves one install source to a local file, downloading content URIs into the cache.
+     *
+     * @param temporaries receives every file this method created, so the caller can delete them
+     */
+    private File materialize(String uriString, String prefix, List<File> temporaries) {
+        Uri uri = Uri.parse(uriString);
+        if (uri.getScheme() == null || "file".equals(uri.getScheme())) {
+            return new File(uri.getPath() == null ? "" : uri.getPath());
+        }
+        File temp = new File(context.getCacheDir(),
+                "install-" + prefix + "-" + System.nanoTime() + ".apk");
+        try (InputStream stream = context.getContentResolver().openInputStream(uri)) {
+            if (stream == null) {
+                return null;
+            }
+            try (OutputStream output = new FileOutputStream(temp)) {
+                copy(stream, output);
+            }
+            temporaries.add(temp);
+            return temp;
+        } catch (Exception error) {
+            deleteRecursively(temp);
+            return null;
+        }
     }
 
     private InstallOutcome copyIntoPlace(
             String packageName,
             int userId,
             File sourceApk,
+            List<SplitSource> splits,
             String launcher) {
         if (!VirtualPackageLayout.Companion.isSafePackageName(packageName)) {
             return new InstallOutcome(false, "Invalid package name");
@@ -166,8 +254,13 @@ public final class VirtualPackageInstaller {
         if (metadata == null) {
             return new InstallOutcome(false, "APK could not be parsed");
         }
-        AbiSupport.AbiVerdict abi = AbiSupport.INSTANCE.check(
-                apkAbiDirectories(sourceApk), usableDeviceAbis());
+        // The ABI check has to run over the whole set: an ABI split carries the .so files, so a
+        // base-only check would reject an APK set that can actually run.
+        Set<String> abis = new LinkedHashSet<>(apkAbiDirectories(sourceApk));
+        for (SplitSource split : splits) {
+            abis.addAll(apkAbiDirectories(split.file));
+        }
+        AbiSupport.AbiVerdict abi = AbiSupport.INSTANCE.check(abis, usableDeviceAbis());
         if (abi instanceof AbiSupport.AbiVerdict.Unsupported) {
             Set<String> apkAbis = ((AbiSupport.AbiVerdict.Unsupported) abi).getApkAbis();
             return new InstallOutcome(false,
@@ -183,27 +276,43 @@ public final class VirtualPackageInstaller {
                 return new InstallOutcome(false, "Could not create virtual storage");
             }
         }
-        try (InputStream input = new FileInputStream(sourceApk);
-             OutputStream output = new FileOutputStream(layout.getApkFile())) {
-            copy(input, output);
-        } catch (Exception error) {
+        if (!copyApk(sourceApk, layout.getApkFile())) {
             layout.deleteRecursively();
-            return new InstallOutcome(false, "Could not copy APK: " + error.getMessage());
+            return new InstallOutcome(false, "Could not copy APK");
         }
-        // ART refuses to load a dex from a writable file (an injection guard), so the copy must be
-        // read-only before the guest class loader can open it. Removing it later still works:
-        // deleting a file needs write permission on its directory, not on the file itself.
-        if (!layout.getApkFile().setReadOnly()) {
-            Log.w(TAG, "could not make " + layout.getApkFile()
-                    + " read-only; the guest may refuse to load it");
+
+        // Splits: stored as <splitName>.apk so the guest can rebuild splitNames/splitSourceDirs.
+        List<String> splitNames = new ArrayList<>();
+        List<String> splitPaths = new ArrayList<>();
+        for (SplitSource split : splits) {
+            String splitName = resolveSplitName(split, packageName);
+            if (splitName == null) {
+                Log.w(TAG, "skipping an unidentified split: " + split.file);
+                continue;
+            }
+            if (splitNames.contains(splitName)) {
+                continue;
+            }
+            File target = layout.splitFile(splitName);
+            if (!copyApk(split.file, target)) {
+                Log.w(TAG, "could not copy split " + splitName + " of " + packageName);
+                continue;
+            }
+            splitNames.add(splitName);
+            splitPaths.add(target.getAbsolutePath());
         }
+        if (!splitNames.isEmpty()) {
+            Log.i(TAG, "copied " + splitNames.size() + " split(s) for " + packageName
+                    + ": " + join(splitNames));
+        }
+
         if (!layout.isInstalled()) {
             layout.deleteRecursively();
             return new InstallOutcome(false, "APK copy is empty");
         }
         // Re-parse the copy: a truncated copy must not become a launchable app.
         ArchiveMetadata verified = readMetadata(layout.getApkFile(), packageName);
-        if (verified == null || !packageName.equals(verified.packageName)) {
+        if (verified == null || !packageName.equals(verified.getPackageName())) {
             layout.deleteRecursively();
             return new InstallOutcome(false, "APK copy could not be verified");
         }
@@ -214,11 +323,27 @@ public final class VirtualPackageInstaller {
         // missing library itself instead of being rejected at install time.
         if (abi instanceof AbiSupport.AbiVerdict.Supported) {
             String supportedAbi = ((AbiSupport.AbiVerdict.Supported) abi).getAbi();
-            int extracted = extractNativeLibraries(layout, supportedAbi);
+            List<File> archives = new ArrayList<>();
+            archives.add(layout.getApkFile());
+            archives.addAll(layout.splitFiles());
+            int extracted = extractNativeLibraries(layout, supportedAbi, archives);
             Log.i(TAG, "extracted " + extracted + " native libraries for " + supportedAbi);
         }
 
         String mainActivity = launcher.isEmpty() ? metadata.launchActivity : launcher;
+        long installedAt = System.currentTimeMillis();
+        PackageConf conf = new PackageConf(
+                packageName,
+                metadata.label,
+                metadata.versionName,
+                metadata.versionCode,
+                mainActivity,
+                splitNames,
+                installedAt);
+        if (!layout.writeConf(conf)) {
+            Log.w(TAG, "could not write " + layout.getPackageConf());
+        }
+
         VirtualAppInfo app = new VirtualAppInfo(
                 packageName,
                 metadata.label,
@@ -226,48 +351,116 @@ public final class VirtualPackageInstaller {
                 metadata.versionCode,
                 sourceApk.getAbsolutePath(),
                 userId,
-                System.currentTimeMillis(),
+                installedAt,
                 VirtualAppStatus.INSTALLED,
                 layout.getApkFile().getAbsolutePath(),
                 mainActivity,
                 metadata.permissions,
                 Collections.<String>emptyList(),
-                VirtualAppInfo.NO_SLOT);
+                VirtualAppInfo.NO_SLOT,
+                splitPaths,
+                splitNames);
         Log.i(TAG, "prepared " + packageName + " (" + app.getMainActivity() + ") at "
-                + app.getVirtualApkPath());
+                + app.getVirtualApkPath()
+                + (splitNames.isEmpty() ? "" : " with " + splitNames.size() + " split(s)"));
         return new InstallOutcome(true, app, "Added to ReClone");
     }
 
+    /** Copies one APK into place and makes it read-only. */
+    private boolean copyApk(File source, File target) {
+        try (InputStream input = new FileInputStream(source);
+             OutputStream output = new FileOutputStream(target)) {
+            copy(input, output);
+        } catch (Exception error) {
+            Log.w(TAG, "could not copy " + source + " to " + target, error);
+            return false;
+        }
+        // ART refuses to load a dex from a writable file (an injection guard), so the copy must be
+        // read-only before the guest class loader can open it. Removing it later still works:
+        // deleting a file needs write permission on its directory, not on the file itself.
+        if (!target.setReadOnly()) {
+            Log.w(TAG, "could not make " + target
+                    + " read-only; the guest may refuse to load it");
+        }
+        return target.isFile() && target.length() > 0L;
+    }
+
     /**
-     * Copies {@code lib/<abi>/*.so} out of the installed APK into the package's lib directory.
+     * Works out a split's name.
+     *
+     * <p>Three sources, in order: the name the caller supplied (host installs know it from
+     * `ApplicationInfo.splitNames`), the split APK's own manifest (some releases expose it as
+     * `PackageInfo.splitNames`), and finally the file name, where the platform convention is
+     * `split_config.arm64_v8a.apk` for the split `config.arm64_v8a`.
+     *
+     * @return a safe split name, or `null` when the split cannot be identified
+     */
+    private String resolveSplitName(SplitSource split, String expectedPackage) {
+        if (split.name != null && !split.name.isEmpty()
+                && VirtualPackageLayout.Companion.isSafeSplitName(split.name)) {
+            return split.name;
+        }
+        try {
+            PackageInfo info = context.getPackageManager()
+                    .getPackageArchiveInfo(split.file.getAbsolutePath(), 0);
+            if (info != null && expectedPackage.equals(info.packageName) && info.splitNames != null) {
+                for (String candidate : info.splitNames) {
+                    if (candidate != null && !candidate.isEmpty()
+                            && VirtualPackageLayout.Companion.isSafeSplitName(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "could not read the split manifest of " + split.file, error);
+        }
+        String fileName = split.file.getName();
+        if (fileName.endsWith(".apk")) {
+            fileName = fileName.substring(0, fileName.length() - 4);
+        }
+        if (fileName.startsWith("split_")) {
+            fileName = fileName.substring("split_".length());
+        }
+        return VirtualPackageLayout.Companion.isSafeSplitName(fileName) ? fileName : null;
+    }
+
+    /**
+     * Copies `lib/<abi>/*.so` from every APK of the set into the package's lib directory.
      *
      * @return how many libraries were written
      */
-    private int extractNativeLibraries(VirtualPackageLayout layout, String abi) {
+    private int extractNativeLibraries(VirtualPackageLayout layout, String abi, List<File> archives) {
         int written = 0;
         String prefix = "lib/" + abi + "/";
-        try (ZipFile zip = new ZipFile(layout.getApkFile())) {
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String name = entry.getName();
-                if (entry.isDirectory() || !name.startsWith(prefix) || !name.endsWith(".so")) {
-                    continue;
+        for (File apk : archives) {
+            try (ZipFile zip = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (entry.isDirectory() || !name.startsWith(prefix) || !name.endsWith(".so")) {
+                        continue;
+                    }
+                    String fileName = name.substring(prefix.length());
+                    // Only a plain file name is taken from the archive, so a crafted entry such as
+                    // lib/arm64-v8a/../../x.so cannot be written outside the lib directory.
+                    if (fileName.indexOf('/') >= 0) {
+                        continue;
+                    }
+                    File target = new File(layout.getLibDir(), fileName);
+                    if (target.isFile() && target.length() == entry.getSize()) {
+                        // Same library from the base APK already: the set is copied base first.
+                        continue;
+                    }
+                    try (InputStream input = zip.getInputStream(entry);
+                         OutputStream output = new FileOutputStream(target)) {
+                        copy(input, output);
+                    }
+                    written++;
                 }
-                File target = new File(layout.getLibDir(), name.substring(prefix.length()));
-                // Only a plain file name is taken from the archive, so a crafted entry such as
-                // lib/arm64-v8a/../../x.so cannot be written outside the lib directory.
-                if (!layout.getLibDir().equals(target.getParentFile())) {
-                    continue;
-                }
-                try (InputStream input = zip.getInputStream(entry);
-                     OutputStream output = new FileOutputStream(target)) {
-                    copy(input, output);
-                }
-                written++;
+            } catch (Exception error) {
+                Log.w(TAG, "could not extract native libraries from " + apk, error);
             }
-        } catch (Exception error) {
-            Log.w(TAG, "could not extract native libraries for " + abi, error);
         }
         return written;
     }
@@ -425,7 +618,7 @@ public final class VirtualPackageInstaller {
         return file.delete();
     }
 
-    private static String join(Set<String> values) {
+    private static String join(Iterable<String> values) {
         StringBuilder builder = new StringBuilder();
         for (String value : values) {
             if (builder.length() > 0) {
@@ -436,14 +629,26 @@ public final class VirtualPackageInstaller {
         return builder.toString();
     }
 
+    /** One APK of an install set: the base APK or a split, plus the name the caller knows. */
+    private static final class SplitSource {
+
+        final File file;
+        final String name;
+
+        SplitSource(File file, String name) {
+            this.file = file;
+            this.name = name == null ? "" : name;
+        }
+    }
+
     private static final class ArchiveMetadata {
 
-        final String packageName;
-        final String label;
-        final String versionName;
-        final long versionCode;
-        final String launchActivity;
-        final List<String> permissions;
+        private final String packageName;
+        private final String label;
+        private final String versionName;
+        private final long versionCode;
+        private final String launchActivity;
+        private final List<String> permissions;
 
         ArchiveMetadata(
                 String packageName,
@@ -458,6 +663,10 @@ public final class VirtualPackageInstaller {
             this.versionCode = versionCode;
             this.launchActivity = launchActivity;
             this.permissions = permissions;
+        }
+
+        String getPackageName() {
+            return packageName;
         }
     }
 }

@@ -29,7 +29,17 @@ data class VirtualAppInfo(
     val mainActivity: String = "",
     val requestedPermissions: List<String> = emptyList(),
     val grantedPermissions: List<String> = emptyList(),
-    val slot: Int = NO_SLOT
+    val slot: Int = NO_SLOT,
+    /**
+     * Split APKs that belong to this app, as absolute paths inside engine storage.
+     *
+     * A modern Play app is a set (`base` + `config.<abi>` + density + language splits), and the
+     * guest cannot resolve its resources or its native libraries from the base APK alone. The
+     * order matches [splitNames]; the guest class loader and `AssetManager` get both.
+     */
+    val splitApkPaths: List<String> = emptyList(),
+    /** Split names matching [splitApkPaths], exactly as `ApplicationInfo.splitNames` expects. */
+    val splitNames: List<String> = emptyList()
 ) {
     /** True when the engine holds a usable APK copy for this app. */
     val isPrepared: Boolean get() = virtualApkPath.isNotEmpty() && mainActivity.isNotEmpty()
@@ -44,8 +54,17 @@ sealed class InstallSource {
     /** Clone an app already installed on the host device. */
     data class HostPackage(val packageName: String) : InstallSource()
 
-    /** Install from a content/file URI pointing at an APK. */
-    data class ApkUri(val uri: String) : InstallSource()
+    /**
+     * Install from a content/file URI pointing at an APK.
+     *
+     * [splitUris] carries the rest of a split install (`split_config.arm64_v8a.apk`, ...). An
+     * install that only provides the base APK is still accepted, but an app that needs a split
+     * resource or native library will fail at runtime instead of at install time.
+     */
+    data class ApkUri(
+        val uri: String,
+        val splitUris: List<String> = emptyList()
+    ) : InstallSource()
 }
 
 data class InstallResult(

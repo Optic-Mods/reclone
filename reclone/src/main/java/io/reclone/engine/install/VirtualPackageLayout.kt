@@ -1,53 +1,379 @@
 package io.reclone.engine.install
 
 import java.io.File
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 /**
  * Engine-owned on-disk layout of one virtual app.
  *
- * Everything the guest process needs lives under the host app's private `files/engine`
- * directory, so a cloned app never reads the other app's real data directory and never
- * writes into the host's own storage.
+ * The shape mirrors BlackBox's `BEnvironment` exactly, so paths, path-based SDK checks and
+ * `getFilesDir().getParentFile()` tricks all behave the way they do in a real install:
+ *
+ * ```
+ * <host data>/blackbox/
+ *   system/                          engine state (BlackBox: user.conf, uid.conf, ...)
+ *   data/app/<pkg>/base.apk          CopyExecutor -> getBaseApkDir
+ *   data/app/<pkg>/lib/*.so          CopyExecutor -> getAppLibDir
+ *   data/app/<pkg>/split/<name>.apk  split APK set (BlackBox has no equivalent)
+ *   data/app/<pkg>/package.conf      BPackageSettings -> getPackageConf
+ *   data/user/<uid>/<pkg>/{files,cache,databases,lib}
+ *   data/user_de/<uid>/<pkg>
+ *   external/<uid>/<pkg>             maps the app's Android/data + Android/obb dirs
+ * ```
+ *
+ * The app directory is shared by every virtual user (as in BlackBox) while the data directories
+ * are per user, so a second profile or a reinstall cannot disturb the other's data.
  *
  * Pure path/IO logic (no Android types) so it can be unit tested on the JVM.
  */
 class VirtualPackageLayout(root: File, val userId: Int, val packageName: String) {
 
-    val baseDir: File = File(File(root, VIRTUAL_DIR), userId.toString()).let { userDir ->
-        // package names are validated before they reach this class; the extra guard keeps a
-        // malformed value from escaping the engine directory.
-        File(userDir, requireSafeName(packageName))
-    }
+    /** `blackbox/system` — engine-wide state files. */
+    val systemDir: File = File(root, SYSTEM_DIR)
 
-    /** The APK copy loaded by the guest class loader. */
-    val apkFile: File = File(baseDir, "base.apk")
+    /** `blackbox/data/app/<pkg>` — the app, shared by all virtual users. */
+    val appDir: File = File(File(File(root, DATA_DIR), APP_DIR), requireSafeName(packageName))
 
-    val dataDir: File = File(baseDir, "data")
-    val filesDir: File = File(baseDir, "files")
-    val cacheDir: File = File(baseDir, "cache")
-    val databasesDir: File = File(baseDir, "databases")
-    val libDir: File = File(baseDir, "lib")
+    /** `blackbox/data/app/<pkg>/base.apk` — exactly `BEnvironment.getBaseApkDir`. */
+    val apkFile: File = File(appDir, BASE_APK)
+
+    /** `blackbox/data/app/<pkg>/lib` — exactly `BEnvironment.getAppLibDir`. */
+    val libDir: File = File(appDir, LIB_DIR)
+
+    /** `blackbox/data/app/<pkg>/split` — the split set; every file is `<splitName>.apk`. */
+    val splitsDir: File = File(appDir, SPLIT_DIR)
+
+    /** `blackbox/data/app/<pkg>/package.conf` — exactly `BEnvironment.getPackageConf`. */
+    val packageConf: File = File(appDir, PACKAGE_CONF)
+
+    /** `blackbox/data/user/<uid>/<pkg>` — `ApplicationInfo.dataDir` for the guest. */
+    val dataDir: File = File(File(userBase(root, USER_DIR), userId.toString()),
+        requireSafeName(packageName))
+
+    /** The guest's `getFilesDir()`. */
+    val filesDir: File = File(dataDir, "files")
+
+    /** The guest's `getCacheDir()`. */
+    val cacheDir: File = File(dataDir, "cache")
+
+    /** The guest's `getDatabasesDir()`. */
+    val databasesDir: File = File(dataDir, "databases")
+
+    /** The guest's `getDir("lib", 0)`; not the native library path (that is [libDir]). */
+    val dataLibDir: File = File(dataDir, LIB_DIR)
+
+    /** `blackbox/data/user_de/<uid>/<pkg>` — `deviceProtectedDataDir` for the guest. */
+    val deDataDir: File = File(File(userBase(root, DE_USER_DIR), userId.toString()),
+        requireSafeName(packageName))
+
+    /** Maps `/storage/emulated/0/Android/{data,obb}/<pkg>` for the guest. */
+    val externalDir: File = File(File(root, EXTERNAL_DIR), "$userId/$packageName")
 
     /** Created before the APK is copied so a half-written install is never loadable. */
-    fun directories(): List<File> =
-        listOf(baseDir, dataDir, filesDir, cacheDir, databasesDir, libDir)
+    fun directories(): List<File> = listOf(
+        systemDir,
+        appDir,
+        libDir,
+        splitsDir,
+        dataDir,
+        filesDir,
+        cacheDir,
+        databasesDir,
+        dataLibDir,
+        deDataDir,
+        externalDir
+    )
+
+    /** The split APK file a split name is stored under. */
+    fun splitFile(splitName: String): File = File(splitsDir, splitName + APK_SUFFIX)
+
+    /** Split APKs present on disk, ordered by name so the dex path is deterministic. */
+    fun splitFiles(): List<File> {
+        val files = splitsDir.listFiles { file -> file.isFile && file.name.endsWith(APK_SUFFIX) }
+            ?: return emptyList()
+        return files.sortedBy { it.name }
+    }
+
+    /** Split names of the split APKs present on disk, ordered like [splitFiles]. */
+    fun splitNames(): List<String> = splitFiles().map { splitNameOf(it) }
+
+    /** Every APK the guest class loader and the resource manager need, base first. */
+    fun codePaths(): List<File> = listOfNotNull(apkFile.takeIf { it.isFile }) + splitFiles()
 
     fun isInstalled(): Boolean = apkFile.isFile && apkFile.length() > 0L
 
-    fun deleteRecursively(): Boolean = !baseDir.exists() || baseDir.deleteRecursively()
+    fun deleteRecursively(): Boolean {
+        var ok = true
+        for (directory in listOf(appDir, dataDir, deDataDir, externalDir)) {
+            if (directory.exists() && !directory.deleteRecursively()) {
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    /**
+     * Moves an install written by the pre-`blackbox` layout into this one.
+     *
+     * Older builds kept everything in `files/engine-files/engine-virtual/<uid>/<pkg>` with the
+     * guest data directly in `<base>/data`. That is not a package-shaped directory, so the move is
+     * done once here instead of asking the user to re-add every app.
+     *
+     * @return `true` when `legacy` was migrated (or did not need migration)
+     */
+    fun migrateFrom(legacy: File?): Boolean {
+        if (legacy == null || !legacy.isDirectory) {
+            return true
+        }
+        if (isInstalled() && File(legacy, BASE_APK).let { it.exists() && it.length() == apkFile.length() }) {
+            // Already migrated; the old directory is only stale garbage now.
+            legacy.deleteRecursively()
+            return true
+        }
+        directories().forEach { it.mkdirs() }
+        fun move(from: File, to: File) {
+            if (from.exists()) {
+                merge(from, to)
+            }
+        }
+        move(File(legacy, BASE_APK), apkFile)
+        move(File(legacy, LIB_DIR), libDir)
+        // The pre-layout build used `<base>/data` as the guest's files dir; it maps onto the new
+        // `files/` so an app keeps its databases and shared preferences.
+        move(File(legacy, "data"), filesDir)
+        move(File(legacy, "files"), filesDir)
+        move(File(legacy, "cache"), cacheDir)
+        move(File(legacy, "databases"), databasesDir)
+        move(File(legacy, "split"), splitsDir)
+        move(File(legacy, PACKAGE_CONF), packageConf)
+        val installed = isInstalled()
+        if (installed) {
+            // Only drop the old tree once the new one is usable. If the base APK was missing, the
+            // remaining files stay where they are instead of being destroyed.
+            legacy.deleteRecursively()
+        }
+        return installed
+    }
+
+    /**
+     * Merges [from] into [to]: a rename when the source and target share a filesystem (they always
+     * do here, both live under the host's data dir), otherwise a recursive copy followed by a
+     * delete. Returns `false` when nothing could be moved.
+     */
+    private fun merge(from: File, to: File): Boolean {
+        if (!from.exists()) {
+            return false
+        }
+        if (!to.exists()) {
+            to.parentFile?.mkdirs()
+            if (from.renameTo(to)) {
+                return true
+            }
+        }
+        if (from.isDirectory) {
+            to.mkdirs()
+            val children = from.listFiles() ?: return false
+            var ok = true
+            for (child in children) {
+                ok = merge(child, File(to, child.name)) && ok
+            }
+            if (ok) {
+                from.deleteRecursively()
+            }
+            return ok
+        }
+        return try {
+            to.parentFile?.mkdirs()
+            from.copyTo(to, overwrite = true)
+            from.delete()
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    /** Metadata stored beside the APK, like BlackBox's `package.conf`. */
+    fun readConf(): PackageConf? = PackageConf.read(packageConf)
+
+    fun writeConf(conf: PackageConf): Boolean = conf.write(packageConf)
 
     companion object {
-        const val VIRTUAL_DIR = "engine-virtual"
+        /** The virtual root, `BEnvironment.sVirtualRoot`. */
+        const val ROOT_DIR = "blackbox"
+        const val SYSTEM_DIR = "system"
+        const val DATA_DIR = "data"
+        const val APP_DIR = "app"
+        const val USER_DIR = "user"
+        const val DE_USER_DIR = "user_de"
+        const val EXTERNAL_DIR = "external"
+        const val LIB_DIR = "lib"
+        const val SPLIT_DIR = "split"
+        const val BASE_APK = "base.apk"
+        const val APK_SUFFIX = ".apk"
+        const val PACKAGE_CONF = "package.conf"
+
+        /** Pre-`blackbox` install root, migrated on first use. */
+        const val LEGACY_ROOT_DIR = "engine-files"
+        const val LEGACY_VIRTUAL_DIR = "engine-virtual"
 
         private val SAFE_NAME = Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*")
+        private val SAFE_SPLIT = Regex("[A-Za-z0-9_.-]+")
 
         fun isSafePackageName(packageName: String): Boolean = SAFE_NAME.matches(packageName)
+
+        /** A split name becomes a file name, so it must not contain a separator or a `..`. */
+        fun isSafeSplitName(splitName: String): Boolean =
+            SAFE_SPLIT.matches(splitName) && splitName != "." && splitName != ".."
+
+        fun splitNameOf(file: File): String = file.name.removeSuffix(APK_SUFFIX)
+
+        /**
+         * BlackBox's root: `<app data>/blackbox`, i.e. the parent of the cache directory.
+         * Kept as a pure helper (`File` in, `File` out) so the layout stays JVM-testable.
+         */
+        @JvmStatic
+        fun rootFor(cacheDir: File): File =
+            File(cacheDir.parentFile ?: cacheDir, ROOT_DIR)
+
+        /**
+         * The guest data dir of an installed app, derived from its `base.apk` path:
+         * `<root>/data/app/<pkg>/base.apk` -> `<root>/data/user/<uid>/<pkg>`.
+         *
+         * Used by the launch path, which only knows the APK path it stored for the app.
+         */
+        @JvmStatic
+        fun dataDirFor(apkFile: File, userId: Int, packageName: String): File? {
+            val root = rootOf(apkFile, packageName) ?: return null
+            return File(File(File(root, DATA_DIR), USER_DIR), "$userId/$packageName")
+        }
+
+        /** `data/user_de/<uid>/<pkg>` for the same install, or `null` when the shape differs. */
+        @JvmStatic
+        fun deDataDirFor(apkFile: File, userId: Int, packageName: String): File? {
+            val root = rootOf(apkFile, packageName) ?: return null
+            return File(File(File(root, DATA_DIR), DE_USER_DIR), "$userId/$packageName")
+        }
+
+        /** The mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory for this install. */
+        @JvmStatic
+        fun externalDirFor(apkFile: File, userId: Int, packageName: String): File? {
+            val root = rootOf(apkFile, packageName) ?: return null
+            return File(File(root, EXTERNAL_DIR), "$userId/$packageName")
+        }
+
+        /**
+         * `<root>` of `<root>/data/app/<pkg>/base.apk`, or `null` for any other shape.
+         *
+         * The shape is validated rather than assumed: an install made by an older build lives in
+         * `engine-virtual/<uid>/<pkg>/base.apk`, and deriving a "blackbox" root from that would
+         * silently point the guest at an empty data directory instead of its real data.
+         */
+        private fun rootOf(apkFile: File?, packageName: String): File? {
+            val appDir = apkFile?.parentFile ?: return null
+            if (appDir.name != packageName) return null
+            val appRoot = appDir.parentFile ?: return null
+            if (appRoot.name != APP_DIR) return null
+            val dataRoot = appRoot.parentFile ?: return null
+            if (dataRoot.name != DATA_DIR) return null
+            return dataRoot.parentFile
+        }
+
+        /** Legacy install root for one user: `<files>/engine-files/engine-virtual/<uid>`. */
+        @JvmStatic
+        fun legacyUserRoot(filesDir: File, userId: Int): File =
+            File(File(File(filesDir, LEGACY_ROOT_DIR), LEGACY_VIRTUAL_DIR), userId.toString())
+
+        private fun userBase(root: File, kind: String): File =
+            File(File(root, DATA_DIR), kind)
 
         private fun requireSafeName(packageName: String): String {
             require(isSafePackageName(packageName)) {
                 "Unsafe package name for a virtual directory: $packageName"
             }
             return packageName
+        }
+    }
+}
+
+/**
+ * Contents of `data/app/<pkg>/package.conf`.
+ *
+ * BlackBox stores a parcelled `BPackageSettings` there; ReClone only needs enough to re-open an
+ * install after the process died, and a plain `key=value` file is readable from any process and
+ * survives a version bump (unknown keys are ignored).
+ */
+data class PackageConf(
+    val packageName: String,
+    val label: String,
+    val versionName: String,
+    val versionCode: Long,
+    val mainActivity: String,
+    val splitNames: List<String> = emptyList(),
+    val installedAt: Long = System.currentTimeMillis()
+) {
+
+    fun serialize(): String {
+        val fields = linkedMapOf(
+            "packageName" to packageName,
+            "label" to label,
+            "versionName" to versionName,
+            "versionCode" to versionCode.toString(),
+            "mainActivity" to mainActivity,
+            "splitNames" to splitNames.joinToString(","),
+            "installedAt" to installedAt.toString()
+        )
+        return fields.entries.joinToString("\n") { (key, value) ->
+            key + "=" + URLEncoder.encode(value, "UTF-8")
+        }
+    }
+
+    fun write(target: File): Boolean = try {
+        target.parentFile?.mkdirs()
+        target.writeText(serialize(), Charsets.UTF_8)
+        true
+    } catch (error: Exception) {
+        false
+    }
+
+    companion object {
+        fun read(source: File): PackageConf? {
+            if (!source.isFile) return null
+            return try {
+                parse(source.readText(Charsets.UTF_8))
+            } catch (error: Exception) {
+                null
+            }
+        }
+
+        fun parse(text: String): PackageConf? {
+            val values = HashMap<String, String>()
+            for (line in text.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val separator = trimmed.indexOf('=')
+                if (separator <= 0) continue
+                val key = trimmed.substring(0, separator).trim()
+                val value = trimmed.substring(separator + 1).trim()
+                values[key] = try {
+                    URLDecoder.decode(value, "UTF-8")
+                } catch (error: Exception) {
+                    value
+                }
+            }
+            val packageName = values["packageName"] ?: return null
+            return PackageConf(
+                packageName = packageName,
+                label = values["label"] ?: packageName,
+                versionName = values["versionName"].orEmpty(),
+                versionCode = values["versionCode"]?.toLongOrNull() ?: 0L,
+                mainActivity = values["mainActivity"].orEmpty(),
+                splitNames = values["splitNames"]
+                    ?.split(",")
+                    ?.filter { it.isNotEmpty() }
+                    ?: emptyList(),
+                installedAt = values["installedAt"]?.toLongOrNull()
+                    ?: System.currentTimeMillis()
+            )
         }
     }
 }

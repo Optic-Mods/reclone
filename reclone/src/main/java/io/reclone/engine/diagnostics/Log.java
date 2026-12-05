@@ -12,11 +12,20 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * call — including the ones inside catch blocks — reaches the Debug tab. Nothing changes at the
  * call site.
  *
- * <p><b>No files.</b> Lines live in a bounded {@link LogStore} owned by the host process, so the
- * Debug tab can never show entries left over from a previous app session, and a crash cannot
- * leave a half-written log behind. Guest processes ({@code :guestN}) cannot see that store
- * directly, so they stream their lines over a loopback {@link LogChannel} to the host, which
- * merges them into one timeline in arrival order.
+ * <p><b>No files, one channel.</b> Lines live in a bounded {@link LogStore} owned by the host
+ * process, so the Debug tab can never show entries left over from a previous app session, and a
+ * crash cannot leave a half-written log behind.
+ *
+ * <p><b>Transport is logcat.</b> Every process prints its lines into logcat under the single tag
+ * {@link LogcatPoller#CHANNEL_TAG} as {@code label|tag|message}. The host process appends its own
+ * lines to the store directly and runs a {@link LogcatPoller}, which reads the tag back and adds
+ * the {@code :guestN} lines. That replaced an abstract-namespace {@code LocalSocket} server: a
+ * failed {@code bind} used to drop every guest line silently, while logcat is already the
+ * platform's own path for a process's output and needs no permission for its own UID.
+ *
+ * <p><b>Only the tags it is given.</b> {@link #watchTag(String)} adds a tag to the dump set, so a
+ * virtualized app's own logcat output can be followed without capturing the whole device log;
+ * see {@link TagFilter}.
  *
  * <p>Deliberately contains <b>no</b> uncaught-exception handler: installing one would replace the
  * handler a virtualized app sets for itself and break its own crash reporting. Failures are
@@ -32,17 +41,17 @@ public final class Log {
 
     private static final String TAG = "ReCloneLog";
     private static final int MAX_READ_LINES = 4000;
+    private static final int MAX_MESSAGE_LENGTH = 2000;
 
     private static final Object LOCK = new Object();
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final TagFilter FILTER = new TagFilter();
 
     private static volatile String sProcess = "app";
     private static volatile boolean sInstalled;
     private static volatile boolean sHost;
-    private static volatile String sChannel;
     private static volatile LogStore sStore;
-    private static volatile LogChannel.Server sServer;
-    private static volatile LogChannel.Client sClient;
+    private static volatile LogcatPoller sPoller;
 
     private Log() {
     }
@@ -50,9 +59,9 @@ public final class Log {
     /**
      * Binds diagnostics for this process. Safe to call repeatedly and from any process.
      *
-     * <p>The process that owns the UI creates the store and opens the loopback server; every
-     * other process (the guests) connects as a client and streams into it. A failure only
-     * degrades diagnostics, never throws.
+     * <p>The process that owns the UI creates the store and starts the logcat poller; every other
+     * process (the guests) only writes into logcat, and the host's poller picks those lines up. A
+     * failure only degrades diagnostics, never throws.
      */
     public static void install(Context context) {
         if (context == null || sInstalled) {
@@ -66,26 +75,23 @@ public final class Log {
                 Context app = context.getApplicationContext();
                 sProcess = sanitize(currentProcessName(app));
                 sInstalled = true;
-                int uid = currentUid();
-                sChannel = LogChannel.name(uid);
                 if (isHostProcess(app)) {
                     LogStore store = new LogStore();
-                    LogChannel.Server server = new LogChannel.Server();
-                    boolean bound = server.start(sChannel, store);
                     sStore = store;
                     sHost = true;
-                    if (bound) {
-                        sServer = server;
-                    }
                     discardLegacyLogs(app);
+                    LogcatPoller poller = new LogcatPoller(store, FILTER, sProcess);
+                    boolean polling = poller.start();
+                    if (polling) {
+                        sPoller = poller;
+                    }
                     i(TAG, "diagnostics active for process " + sProcess
-                            + " (in-memory, host, channel=" + sChannel + " bound=" + bound + ")");
+                            + " (in-memory, host, logcat tag=" + LogcatPoller.CHANNEL_TAG
+                            + " polling=" + polling + ")");
                 } else {
-                    LogChannel.Client client = new LogChannel.Client();
-                    client.start(sChannel);
-                    sClient = client;
                     i(TAG, "diagnostics active for process " + sProcess
-                            + " (in-memory, guest, streaming to " + sChannel + ")");
+                            + " (logcat tag=" + LogcatPoller.CHANNEL_TAG
+                            + ", host polls it back)");
                 }
             } catch (Throwable error) {
                 android.util.Log.w(TAG, "diagnostics unavailable", error);
@@ -97,14 +103,46 @@ public final class Log {
         return sInstalled;
     }
 
-    /** True when this process owns the store and the loopback server. */
+    /** True when this process owns the store and the logcat poller. */
     public static boolean isHost() {
         return sHost;
     }
 
-    /** Process label used in every line, e.g. {@code app} or {@code guest0}. */
+    /** Process label used in every line, e.g. {@code main} or {@code guest0}. */
     public static String processName() {
         return sProcess;
+    }
+
+    // ---------------------------------------------------------------- tag selection
+
+    /**
+     * Adds a logcat tag to the dump set (the virtualized app's own tags, or a library's).
+     *
+     * <p>Only tags handed over this way are collected; the engine channel is always collected.
+     * A trailing {@code *} makes the entry a prefix match, e.g. {@code "com.example.*"}.
+     */
+    public static void watchTag(String tag) {
+        FILTER.watch(tag);
+    }
+
+    /** Adds several tags at once. */
+    public static void watchTags(List<String> tags) {
+        FILTER.watchAll(tags);
+    }
+
+    /** Stops collecting one tag. The engine channel itself cannot be removed. */
+    public static boolean unwatchTag(String tag) {
+        return FILTER.unwatch(tag);
+    }
+
+    /** Collected tags, for the engine-status screen. */
+    public static List<String> watchedTags() {
+        return FILTER.watchedTags();
+    }
+
+    /** Drops every watched tag, leaving only engine lines. */
+    public static void clearTags() {
+        FILTER.clear();
     }
 
     // ---------------------------------------------------------------- android.util.Log surface
@@ -195,8 +233,8 @@ public final class Log {
     /**
      * Subscribes to diagnostics: the backlog immediately, then every new line.
      *
-     * <p>Used by the Debug tab, which streams instead of re-reading on a timer. Lines may arrive
-     * on a socket reader thread, so observers must be cheap and thread-safe.
+     * <p>Used by the Debug tab, which streams instead of re-reading on a timer. Lines arrive on
+     * the poller's handler thread, so observers must be cheap and thread-safe.
      */
     public static LogStore.Handle observe(LogStore.Observer observer) {
         LogStore store = sStore;
@@ -207,6 +245,11 @@ public final class Log {
                     // Nothing was registered.
                 }
             };
+        }
+        // Self-heal: a poller that died (or was stopped) must not leave the Debug tab silent for
+        // every guest line while the host's own lines keep arriving.
+        if (!isPolling()) {
+            restartLogcatPolling();
         }
         return store.observe(observer);
     }
@@ -219,6 +262,43 @@ public final class Log {
         }
         store.clear();
         i(TAG, "log cleared");
+    }
+
+    /** Restarts the poller, e.g. after it reported a transient failure. */
+    public static boolean restartLogcatPolling() {
+        LogStore store = sStore;
+        if (store == null) {
+            return false;
+        }
+        synchronized (LOCK) {
+            LogcatPoller current = sPoller;
+            if (current != null && current.isPolling()) {
+                return true;
+            }
+            if (current != null) {
+                current.stop();
+            }
+            LogcatPoller poller = new LogcatPoller(store, FILTER, sProcess);
+            boolean started = poller.start();
+            sPoller = started ? poller : null;
+            return started;
+        }
+    }
+
+    public static void stopLogcatPolling() {
+        synchronized (LOCK) {
+            LogcatPoller poller = sPoller;
+            if (poller != null) {
+                poller.stop();
+            }
+            sPoller = null;
+        }
+    }
+
+    /** True when the host poller is running; a guest always reports {@code false}. */
+    public static boolean isPolling() {
+        LogcatPoller poller = sPoller;
+        return poller != null && poller.isPolling();
     }
 
     public static void addListener(Runnable listener) {
@@ -234,30 +314,18 @@ public final class Log {
     // ---------------------------------------------------------------- writing
 
     private static void write(int priority, String tag, String message, Throwable error) {
-        // Always mirror to logcat so the behaviour is unchanged for anyone with adb.
-        try {
-            android.util.Log.println(priority, tag == null ? TAG : tag, message == null ? "" : message);
-            if (error != null) {
-                android.util.Log.println(priority, tag == null ? TAG : tag, getStackTraceString(error));
-            }
-        } catch (Throwable ignored) {
-            // Logging must never be the reason something fails.
-        }
+        String realTag = tag == null || tag.isEmpty() ? TAG : tag;
+        String label = sProcess;
 
-        // One line per entry: the channel is line-delimited and the Debug tab renders text,
-        // so a stack trace becomes readable lines instead of one blob.
-        String block = format(priority, tag, message, error);
-        LogStore store = sStore;
-        if (store != null) {
-            for (String line : block.split("\n")) {
-                store.append(line);
-            }
-        } else {
-            LogChannel.Client client = sClient;
-            if (client != null) {
-                for (String line : block.split("\n")) {
-                    client.offer(line);
-                }
+        // A block becomes one line per entry: logcat is line-oriented, and the Debug tab renders
+        // text, so a stack trace arrives as readable lines instead of one unparsable blob.
+        for (String line : lines(message, error)) {
+            emit(priority, label, realTag, line);
+            LogStore store = sStore;
+            if (sHost && store != null) {
+                // The host writes straight into the store; the poller drops the logcat echo of
+                // host-labelled lines, so the same entry never appears twice.
+                store.append(format(priority, label, realTag, line));
             }
         }
 
@@ -270,21 +338,52 @@ public final class Log {
         }
     }
 
-    private static String format(int priority, String tag, String message, Throwable error) {
-        StringBuilder builder = new StringBuilder(160);
-        builder.append(System.currentTimeMillis())
-                .append(' ')
-                .append(levelLetter(priority))
-                .append(' ')
-                .append(sProcess)
-                .append(' ')
-                .append(tag == null ? TAG : tag)
-                .append(": ")
-                .append(message == null ? "" : message);
-        if (error != null) {
-            builder.append('\n').append(getStackTraceString(error));
+    /** Prints one payload into logcat; the poller reads it back for the other processes. */
+    private static void emit(int priority, String label, String tag, String line) {
+        try {
+            android.util.Log.println(priority, LogcatPoller.CHANNEL_TAG,
+                    label + '|' + tag + '|' + truncate(line));
+        } catch (Throwable ignored) {
+            // Not an Android runtime, or the platform log is unavailable: never fail a caller.
         }
-        return builder.toString();
+    }
+
+    private static List<String> lines(String message, Throwable error) {
+        StringBuilder block = new StringBuilder(160);
+        block.append(message == null ? "" : message);
+        if (error != null) {
+            if (block.length() > 0) {
+                block.append('\n');
+            }
+            block.append(getStackTraceString(error));
+        }
+        String[] split = block.toString().split("\n");
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>(split.length);
+        for (String line : split) {
+            out.add(truncate(line));
+        }
+        return out;
+    }
+
+    private static String truncate(String line) {
+        if (line == null) {
+            return "";
+        }
+        return line.length() <= MAX_MESSAGE_LENGTH
+                ? line
+                : line.substring(0, MAX_MESSAGE_LENGTH) + "\u2026";
+    }
+
+    /**
+     * Store line format. The poller renders guest lines with the same layout, so the Debug tab is
+     * one timeline regardless of which process produced a line.
+     */
+    private static String format(int priority, String label, String tag, String message) {
+        return System.currentTimeMillis()
+                + " " + levelLetter(priority)
+                + " " + label
+                + " " + tag
+                + ": " + (message == null ? "" : message);
     }
 
     private static char levelLetter(int priority) {
@@ -315,15 +414,6 @@ public final class Log {
             // API guard; minSdk 28 exposes it, but never fail because of a log label.
         }
         return true;
-    }
-
-    private static int currentUid() {
-        try {
-            return android.os.Process.myUid();
-        } catch (Throwable ignored) {
-            // Not an Android runtime (unit tests): a fixed name keeps the channel deterministic.
-            return 0;
-        }
     }
 
     /**
@@ -382,21 +472,41 @@ public final class Log {
     /** Human-readable header shown at the top of the Debug tab. */
     public static String describe(Context context) {
         LogStore store = sStore;
-        LogChannel.Client client = sClient;
+        LogcatPoller poller = sPoller;
         StringBuilder out = new StringBuilder();
         out.append("process: ").append(sProcess).append('\n');
-        out.append("mode: ").append(sHost ? "host (in-memory)" : "guest (streaming)").append('\n');
-        out.append("channel: ").append(sChannel).append('\n');
+        out.append("mode: ").append(sHost ? "host (in-memory)" : "guest (via logcat)").append('\n');
+        out.append("logcat tag: ").append(LogcatPoller.CHANNEL_TAG).append('\n');
+        out.append("polling: ").append(poller != null && poller.isPolling()).append('\n');
+        if (poller != null) {
+            out.append("polls: ").append(poller.pollCount()).append('\n');
+            out.append("ingested: ").append(poller.lineCount()).append('\n');
+            String error = poller.lastError();
+            if (error != null) {
+                out.append("poller error: ").append(error).append('\n');
+            }
+        }
+        out.append("watched tags: ").append(FILTER.size());
+        if (FILTER.size() > 0) {
+            out.append(" (").append(join(FILTER.watchedTags())).append(')');
+        }
+        out.append('\n');
         if (store != null) {
             out.append("lines: ").append(store.size())
                     .append(" / ").append(LogStore.DEFAULT_CAPACITY).append('\n');
             out.append("evicted: ").append(store.dropped()).append('\n');
         }
-        if (client != null) {
-            out.append("connected: ").append(client.isConnected()).append('\n');
-            out.append("dropped: ").append(client.dropped()).append('\n');
+        return out.toString();
+    }
+
+    private static String join(List<String> tags) {
+        StringBuilder out = new StringBuilder();
+        for (String tag : tags) {
+            if (out.length() > 0) {
+                out.append(", ");
+            }
+            out.append(tag);
         }
-        out.append("server: ").append(sServer != null && sServer.isRunning()).append('\n');
         return out.toString();
     }
 

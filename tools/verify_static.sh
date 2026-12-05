@@ -621,9 +621,14 @@ check_readonly_apk() {
     local runtime="$ROOT/reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java"
     local problems=0
     # ART refuses to open a dex from a writable file. Nothing catches that on the JVM, so the
-    # invariant is enforced here instead of by a unit test.
-    if ! grep -q 'getApkFile().setReadOnly()' "$installer"; then
+    # invariant is enforced here instead of by a unit test. `copyApk()` is the one place that
+    # writes an APK (base and splits), and the base copy must go through it.
+    if ! grep -q 'setReadOnly()' "$installer"; then
         printf 'FAIL  the installer must mark the copied APK read-only\n'
+        problems=1
+    fi
+    if ! grep -q 'copyApk(sourceApk, layout.getApkFile())' "$installer"; then
+        printf 'FAIL  the base APK must be copied through the read-only copy helper\n'
         problems=1
     fi
     if ! grep -q 'setReadOnly()' "$runtime"; then

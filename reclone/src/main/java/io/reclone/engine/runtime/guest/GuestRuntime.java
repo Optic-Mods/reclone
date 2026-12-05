@@ -21,8 +21,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.HashMap;
@@ -39,6 +41,7 @@ import io.reclone.engine.hook.hooks.HandlerCallbackHook;
 import io.reclone.engine.hook.hooks.InstrumentationHook;
 import io.reclone.engine.hook.hooks.NativeActivityThreadFallback;
 import io.reclone.engine.hook.hooks.PackageManagerHook;
+import io.reclone.engine.install.VirtualPackageLayout;
 import io.reclone.engine.nativebridge.NativeCore;
 import io.reclone.engine.runtime.GuestProcessContract;
 import io.reclone.engine.virtual.VirtualComponentCatalog;
@@ -71,7 +74,10 @@ public final class GuestRuntime implements GuestEnvironment {
     private final int slot;
     private final String apkPath;
     private final File dataDir;
+    private final File deviceProtectedDir;
     private final File externalDir;
+    private final List<String> splitApkPaths;
+    private final List<String> splitNames;
     private final File libDir;
     private final ClassLoader classLoader;
     private final Resources resources;
@@ -89,7 +95,10 @@ public final class GuestRuntime implements GuestEnvironment {
                          int slot,
                          String apkPath,
                          File dataDir,
+                         File deviceProtectedDir,
                          File externalDir,
+                         List<String> splitApkPaths,
+                         List<String> splitNames,
                          File libDir,
                          ClassLoader classLoader,
                          Resources resources,
@@ -102,7 +111,10 @@ public final class GuestRuntime implements GuestEnvironment {
         this.slot = slot;
         this.apkPath = apkPath;
         this.dataDir = dataDir;
+        this.deviceProtectedDir = deviceProtectedDir;
         this.externalDir = externalDir;
+        this.splitApkPaths = Collections.unmodifiableList(new ArrayList<>(splitApkPaths));
+        this.splitNames = Collections.unmodifiableList(new ArrayList<>(splitNames));
         this.libDir = libDir;
         this.classLoader = classLoader;
         this.resources = resources;
@@ -184,20 +196,62 @@ public final class GuestRuntime implements GuestEnvironment {
                 Log.w(TAG, "virtual APK has no parent directory: " + apkPath);
                 return null;
             }
-            File filesDir = new File(baseDir, "data");
+            // Split APKs travel with the payload. A modern APK set keeps its config resources and
+            // often its native libraries in a split, so loading only base.apk is why such an app
+            // "opens and then dies" with Resources$NotFound / UnsatisfiedLinkError.
+            List<String> splitApkPaths = stringList(payload,
+                    GuestProcessContract.EXTRA_SPLIT_APKS);
+            List<String> splitNames = stringList(payload,
+                    GuestProcessContract.EXTRA_SPLIT_NAMES);
+
+            // Package-shaped data directory, exactly like BlackBox's BEnvironment:
+            // <root>/data/user/<uid>/<pkg>, with files/cache/databases/lib inside it.
+            File apkFile = new File(apkPath);
+            File dataDir = resolveDir(
+                    payload.getStringExtra(GuestProcessContract.EXTRA_DATA_DIR),
+                    VirtualPackageLayout.dataDirFor(apkFile, userId, packageName));
+            if (dataDir == null) {
+                // An install that has not been migrated into the blackbox layout yet keeps its data
+                // beside the APK; launching with that is better than refusing to start.
+                dataDir = new File(baseDir, "data");
+                Log.w(TAG, "APK is not in the blackbox layout; using " + dataDir);
+            }
+            File deviceProtectedDir = VirtualPackageLayout.deDataDirFor(
+                    apkFile, userId, packageName);
+            if (deviceProtectedDir == null) {
+                deviceProtectedDir = new File(dataDir, "device_protected");
+            }
+            File filesDir = new File(dataDir, "files");
             File libDir = new File(baseDir, "lib");
-            File externalDir = new File(baseDir, "external");
+            File externalDir = resolveDir(
+                    payload.getStringExtra(GuestProcessContract.EXTRA_EXTERNAL_DIR),
+                    VirtualPackageLayout.externalDirFor(apkFile, userId, packageName));
+            if (externalDir == null) {
+                externalDir = new File(baseDir, "external");
+            }
             filesDir.mkdirs();
             libDir.mkdirs();
             externalDir.mkdirs();
-            ensureNativeLibraries(apkPath, libDir);
+            deviceProtectedDir.mkdirs();
 
-            applyNativeIsolation(hostContext, packageName, apkPath, filesDir, libDir, externalDir);
+            List<File> archives = new ArrayList<>();
+            archives.add(apkFile);
+            for (String split : splitApkPaths) {
+                File splitFile = new File(split);
+                if (splitFile.isFile()) {
+                    archives.add(splitFile);
+                } else {
+                    Log.w(TAG, "a split APK of " + packageName + " is missing: " + split);
+                }
+            }
+            ensureNativeLibraries(archives, libDir);
+
+            applyNativeIsolation(hostContext, packageName, userId, apkFile, dataDir,
+                    deviceProtectedDir, filesDir, libDir, externalDir);
 
             // ART refuses to open a dex from a writable file. The installer already marks the copy
             // read-only, but apps installed by an earlier build still have a writable one on disk,
             // so repair it here rather than failing with a SecurityException from the loader.
-            File apkFile = new File(apkPath);
             if (apkFile.canWrite() && !apkFile.setReadOnly()) {
                 Log.w(TAG, "virtual APK is writable and could not be made read-only: " + apkPath
                         + "; reinstall the app to repair it");
@@ -207,9 +261,9 @@ public final class GuestRuntime implements GuestEnvironment {
             // The library search path is what lets the guest's own .so files resolve. Without it
             // System.loadLibrary falls back to the host's nativeLibraryDir and every app that
             // ships native code dies with UnsatisfiedLinkError (libc++_shared.so, MMKV, ...).
-            ClassLoader classLoader = new PathClassLoader(apkPath, libDir.getAbsolutePath(),
-                    GuestRuntime.class.getClassLoader());
-            Resources resources = buildResources(hostContext, apkPath);
+            ClassLoader classLoader = new PathClassLoader(dexPath(apkPath, splitApkPaths),
+                    libDir.getAbsolutePath(), GuestRuntime.class.getClassLoader());
+            Resources resources = buildResources(hostContext, codePaths(apkPath, splitApkPaths));
 
             PackageInfo archive = hostContext.getPackageManager().getPackageArchiveInfo(
                     apkPath, PackageManager.GET_ACTIVITIES | PackageManager.GET_META_DATA);
@@ -221,8 +275,18 @@ public final class GuestRuntime implements GuestEnvironment {
             ApplicationInfo applicationInfo = archive.applicationInfo;
             applicationInfo.sourceDir = apkPath;
             applicationInfo.publicSourceDir = apkPath;
-            applicationInfo.dataDir = filesDir.getAbsolutePath();
+            applicationInfo.dataDir = dataDir.getAbsolutePath();
+            applicationInfo.deviceProtectedDataDir = deviceProtectedDir.getAbsolutePath();
             applicationInfo.nativeLibraryDir = libDir.getAbsolutePath();
+            if (!splitApkPaths.isEmpty()) {
+                // Without these the framework treats the app as base-only: split dex files and
+                // split resources are never looked up, which is the classic "install looks fine,
+                // app dies on the first screen" failure for a Play-style APK set.
+                applicationInfo.splitSourceDirs = splitApkPaths.toArray(new String[0]);
+                if (splitNames.size() == splitApkPaths.size()) {
+                    applicationInfo.splitNames = splitNames.toArray(new String[0]);
+                }
+            }
             applicationInfo.className = applicationInfo.className != null
                     ? applicationInfo.className
                     : Application.class.getName();
@@ -236,10 +300,11 @@ public final class GuestRuntime implements GuestEnvironment {
             }
 
             GuestContext guestContext = new GuestContext(hostContext, resources, packageName,
-                    applicationInfo, classLoader, filesDir, externalDir);
+                    applicationInfo, classLoader, dataDir, externalDir);
 
-            GuestRuntime runtime = new GuestRuntime(packageName, userId, slot, apkPath, filesDir,
-                    externalDir, libDir, classLoader, resources, Collections.unmodifiableMap(activities),
+            GuestRuntime runtime = new GuestRuntime(packageName, userId, slot, apkPath, dataDir,
+                    deviceProtectedDir, externalDir, splitApkPaths, splitNames, libDir,
+                    classLoader, resources, Collections.unmodifiableMap(activities),
                     applicationInfo,
                     payload.getStringExtra(GuestProcessContract.EXTRA_MAIN_ACTIVITY),
                     guestContext);
@@ -249,11 +314,16 @@ public final class GuestRuntime implements GuestEnvironment {
             // GuestRuntime.get(), so assigning the singleton afterwards would make it a no-op.
             sInstance = runtime;
             runtime.installHooks();
+            // Must run before any guest code: WebView refuses the second process that opens the
+            // same data directory, and the host process already owns the default one.
+            isolateWebView(packageName, userId);
             runtime.createApplication(guestContext);
             runtime.ready = true;
 
             Log.i(TAG, "guest ready: " + packageName + " (slot " + slot + ", "
-                    + activities.size() + " activities)");
+                    + activities.size() + " activities"
+                    + (splitApkPaths.isEmpty() ? "" : ", " + splitApkPaths.size() + " splits")
+                    + ")");
             return runtime;
         } catch (Throwable error) {
             Log.e(TAG, "bootstrap failed for " + packageName, error);
@@ -270,7 +340,10 @@ public final class GuestRuntime implements GuestEnvironment {
      */
     private static void applyNativeIsolation(Context hostContext,
                                              String packageName,
-                                             String apkPath,
+                                             int userId,
+                                             File apkFile,
+                                             File dataDir,
+                                             File deviceProtectedDir,
                                              File filesDir,
                                              File libDir,
                                              File externalDir) {
@@ -284,13 +357,18 @@ public final class GuestRuntime implements GuestEnvironment {
         writeSanitisedMaps(maps, hostContext.getPackageName());
         writeCmdline(cmdline, packageName);
 
-        String dataRoot = filesDir.getAbsolutePath();
-        String apkRoot = new File(apkPath).getParent();
+        String dataRoot = dataDir.getAbsolutePath();
+        String deRoot = deviceProtectedDir.getAbsolutePath();
+        File apkDir = apkFile.getParentFile();
+        String apkRoot = apkDir == null ? null : apkDir.getAbsolutePath();
         String externalRoot = externalDir.getAbsolutePath();
 
         NativeCore.addIoRule("/data/data/" + packageName, dataRoot);
+        NativeCore.addIoRule("/data/user/" + userId + "/" + packageName, dataRoot);
+        // User 0 is hard-coded by a lot of app code even when the guest runs in another profile.
         NativeCore.addIoRule("/data/user/0/" + packageName, dataRoot);
-        NativeCore.addIoRule("/data/user_de/0/" + packageName, dataRoot);
+        NativeCore.addIoRule("/data/user_de/" + userId + "/" + packageName, deRoot);
+        NativeCore.addIoRule("/data/user_de/0/" + packageName, deRoot);
         if (apkRoot != null) {
             NativeCore.addIoRule("/data/app/" + packageName, apkRoot);
         }
@@ -299,10 +377,19 @@ public final class GuestRuntime implements GuestEnvironment {
         NativeCore.addIoRule("/sdcard/Android/data/" + packageName, externalRoot);
 
         // The host's own directories must never be rewritten, or the engine would isolate itself.
+        // The redirect targets are whitelisted too, so a guest path that resolves into the guest's
+        // own sandbox is not rewritten a second time.
         NativeCore.addIoWhitelist(hostContext.getFilesDir().getAbsolutePath());
         NativeCore.addIoWhitelist(hostContext.getCacheDir().getAbsolutePath());
         NativeCore.addIoWhitelist(hostContext.getPackageCodePath());
-        NativeCore.addIoWhitelist(dataRoot + "/proc");
+        NativeCore.addIoWhitelist(dataRoot);
+        NativeCore.addIoWhitelist(filesDir.getAbsolutePath());
+        NativeCore.addIoWhitelist(deRoot);
+        NativeCore.addIoWhitelist(externalRoot);
+        NativeCore.addIoWhitelist(procDir.getAbsolutePath());
+        if (apkRoot != null) {
+            NativeCore.addIoWhitelist(apkRoot);
+        }
 
         NativeCore.setProcRedirects(maps.getAbsolutePath(), cmdline.getAbsolutePath());
 
@@ -311,6 +398,75 @@ public final class GuestRuntime implements GuestEnvironment {
             Log.w(TAG, "storage isolation unavailable: libc hooks could not be installed");
         }
         NativeCore.installNativeLoadHook(libDir.getAbsolutePath());
+    }
+
+    /**
+     * Gives this guest process its own WebView data directory.
+     *
+     * <p>WebView refuses a second process that opens the same data directory ("Using WebView from
+     * more than one process at once with the same data directory is not supported") and crashes the
+     * app. The host process already owns the default one, so every guest needs its own suffix;
+     * BlackBox makes the same call in {@code BActivityThread.handleBindApplication}.
+     */
+    private static void isolateWebView(String packageName, int userId) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return;
+        }
+        try {
+            String processName = android.app.Application.getProcessName();
+            String suffix = userId + ":" + packageName + ":" + processName;
+            android.webkit.WebView.setDataDirectorySuffix(suffix);
+            Log.i(TAG, "WebView data directory: " + suffix);
+        } catch (Throwable error) {
+            // Not fatal: an app without a WebView never needs it.
+            Log.w(TAG, "could not isolate the WebView data directory", error);
+        }
+    }
+
+    /** Reads a string-array extra, tolerating absence and null entries. */
+    private static List<String> stringList(Intent payload, String key) {
+        try {
+            ArrayList<String> values = payload.getStringArrayListExtra(key);
+            if (values == null || values.isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<String> out = new ArrayList<>(values.size());
+            for (String value : values) {
+                if (value != null && !value.isEmpty()) {
+                    out.add(value);
+                }
+            }
+            return out;
+        } catch (Throwable error) {
+            return Collections.emptyList();
+        }
+    }
+
+    /** Payload value first (authoritative), derivation from the APK path second. */
+    private static File resolveDir(String fromPayload, File derived) {
+        if (fromPayload != null && !fromPayload.isEmpty()) {
+            return new File(fromPayload);
+        }
+        return derived;
+    }
+
+    /** Colon-separated dex path: base first, then every split. */
+    private static String dexPath(String apkPath, List<String> splits) {
+        StringBuilder out = new StringBuilder(apkPath);
+        for (String split : splits) {
+            out.append(File.pathSeparator).append(split);
+        }
+        return out.toString();
+    }
+
+    /** Every APK of the set, base first, for the resource manager. */
+    private static List<File> codePaths(String apkPath, List<String> splits) {
+        List<File> out = new ArrayList<>(splits.size() + 1);
+        out.add(new File(apkPath));
+        for (String split : splits) {
+            out.add(new File(split));
+        }
+        return out;
     }
 
     /** Writes a copy of {@code /proc/self/maps} without the host's own mappings. */
@@ -374,22 +530,27 @@ public final class GuestRuntime implements GuestEnvironment {
      * dies with {@code UnsatisfiedLinkError}. Re-extracting here means such an app starts working
      * on its next launch instead of staying broken until the user re-adds it.
      */
-    private static void ensureNativeLibraries(String apkPath, File libDir) {
+    private static void ensureNativeLibraries(List<File> archives, File libDir) {
         String[] existing = libDir.list();
         if (existing != null && existing.length > 0) {
             return;
         }
-        try (ZipFile zip = new ZipFile(apkPath)) {
-            // Prefer the device's own ABI order, mirroring how the platform loader picks a library.
-            for (String abi : Build.SUPPORTED_ABIS) {
-                if (extractAbi(zip, abi, libDir) > 0) {
-                    Log.i(TAG, "extracted native libraries for " + abi);
-                    return;
+        // Every archive is tried: an ABI split is where `lib/<abi>/*.so` usually lives, while the
+        // base APK may carry none at all.
+        for (File apk : archives) {
+            try (ZipFile zip = new ZipFile(apk)) {
+                // Prefer the device's own ABI order, mirroring how the platform loader picks one.
+                for (String abi : Build.SUPPORTED_ABIS) {
+                    if (extractAbi(zip, abi, libDir) > 0) {
+                        Log.i(TAG, "extracted native libraries for " + abi
+                                + " from " + apk.getName());
+                        return;
+                    }
                 }
+            } catch (Throwable error) {
+                // A pure-Java app needs nothing here; one that does reports the missing library.
+                Log.w(TAG, "could not extract native libraries from " + apk, error);
             }
-        } catch (Throwable error) {
-            // A pure-Java app needs nothing here; one that does reports the missing library itself.
-            Log.w(TAG, "could not extract native libraries from " + apkPath, error);
         }
     }
 
@@ -422,13 +583,46 @@ public final class GuestRuntime implements GuestEnvironment {
         return written;
     }
 
-    private static Resources buildResources(Context hostContext, String apkPath) throws Exception {
+    /**
+     * Builds the guest {@link Resources} over the whole APK set.
+     *
+     * <p>Every split has to be added to the same {@code AssetManager}: config splits carry the
+     * density/locale resources and feature splits carry their own. A split that the platform
+     * refuses is reported and skipped, because a missing split degrades one resource table while
+     * aborting the launch would take the whole app down.
+     */
+    private static Resources buildResources(Context hostContext, List<File> codePaths)
+            throws Exception {
         AssetManager assets = AssetManager.class.getDeclaredConstructor().newInstance();
         Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
         addAssetPath.setAccessible(true);
-        Object added = addAssetPath.invoke(assets, apkPath);
-        if (added instanceof Integer && (Integer) added == 0) {
-            throw new IllegalStateException("AssetManager rejected " + apkPath);
+        boolean baseAccepted = false;
+        for (int index = 0; index < codePaths.size(); index++) {
+            File codePath = codePaths.get(index);
+            boolean accepted;
+            try {
+                Object added = addAssetPath.invoke(assets, codePath.getAbsolutePath());
+                accepted = !(added instanceof Integer) || (Integer) added != 0;
+            } catch (Throwable error) {
+                Log.w(TAG, "AssetManager rejected " + codePath, error);
+                accepted = false;
+            }
+            if (!accepted) {
+                if (index == 0) {
+                    // The base APK is the one that cannot be skipped.
+                    throw new IllegalStateException("AssetManager rejected " + codePath);
+                }
+                // A split that the platform refuses degrades one resource table; aborting the whole
+                // launch would take the app down instead.
+                Log.w(TAG, "split rejected by AssetManager: " + codePath);
+                continue;
+            }
+            if (index == 0) {
+                baseAccepted = true;
+            }
+        }
+        if (!baseAccepted) {
+            throw new IllegalStateException("AssetManager rejected " + codePaths);
         }
         Resources hostResources = hostContext.getResources();
         return new Resources(assets, hostResources.getDisplayMetrics(),

@@ -30,6 +30,16 @@ object GuestProcessContract {
     const val EXTRA_GRANTED_PERMISSIONS = "io.reclone.engine.extra.GRANTED_PERMISSIONS"
     const val EXTRA_PROCESS_NAME = "io.reclone.engine.extra.PROCESS_NAME"
 
+    /** Split APKs of this install, base first, plus the matching names. */
+    const val EXTRA_SPLIT_APKS = "io.reclone.engine.extra.SPLIT_APKS"
+    const val EXTRA_SPLIT_NAMES = "io.reclone.engine.extra.SPLIT_NAMES"
+
+    /** `ApplicationInfo.dataDir` for the guest (`blackbox/data/user/<uid>/<pkg>`). */
+    const val EXTRA_DATA_DIR = "io.reclone.engine.extra.DATA_DIR"
+
+    /** The guest's mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory. */
+    const val EXTRA_EXTERNAL_DIR = "io.reclone.engine.extra.EXTERNAL_DIR"
+
     /** Intent that starts the generated guest service of [LaunchSpec.slot]. */
     fun intentFor(context: Context, spec: LaunchSpec): Intent {
         val component = ComponentName(
@@ -50,6 +60,10 @@ object GuestProcessContract {
                 EXTRA_GRANTED_PERMISSIONS,
                 ArrayList(spec.grantedPermissions)
             )
+            putStringArrayListExtra(EXTRA_SPLIT_APKS, ArrayList(spec.splitApkPaths))
+            putStringArrayListExtra(EXTRA_SPLIT_NAMES, ArrayList(spec.splitNames))
+            putExtra(EXTRA_DATA_DIR, spec.dataDir)
+            putExtra(EXTRA_EXTERNAL_DIR, spec.externalDir)
             putExtra(EXTRA_PROCESS_NAME, spec.processName)
         }
     }

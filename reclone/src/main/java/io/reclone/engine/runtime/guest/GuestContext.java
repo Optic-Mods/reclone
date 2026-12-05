@@ -90,6 +90,13 @@ public final class GuestContext extends ContextWrapper {
         return filesDir;
     }
 
+    /** The package data dir (`blackbox/data/user/<uid>/<pkg>`), as `Context.getDataDir()` reports. */
+    @Override
+    public File getDataDir() {
+        dataDir.mkdirs();
+        return dataDir;
+    }
+
     @Override
     public File getCacheDir() {
         cacheDir.mkdirs();

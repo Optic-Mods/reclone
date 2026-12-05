@@ -90,8 +90,8 @@ class ReCloneEngine(
     /**
      * Recent diagnostics from every process, newest last.
      *
-     * Guest processes write to their own file in the same directory, so this is the only way the
-     * host can show what happened inside `:guestN` without adb.
+     * Guest processes print into logcat under one tag and this process polls it back, so this is
+     * the only way the host can show what happened inside `:guestN` without adb.
      */
     override fun diagnostics(maxLines: Int): String = try {
         Log.readAll(appContext, maxLines)
@@ -111,7 +111,7 @@ class ReCloneEngine(
      * Streams the host's in-memory buffer to the UI.
      *
      * The store lives in this process, so no IPC is involved here: guest lines were already
-     * pushed into it by the loopback channel when they were written.
+     * collected by the logcat poller that runs in this process.
      */
     override fun observeDiagnostics(observer: DiagnosticsObserver): AutoCloseable? = try {
         Log.observe(object : LogStore.Observer {
@@ -404,6 +404,48 @@ class ReCloneEngine(
             apps.clear()
             stored.mapNotNull(::deserialize).forEach { apps[key(it.packageName, it.userId)] = it }
         }
+        migrateLayouts()
+    }
+
+    /**
+     * Re-points records written before the `blackbox/` layout at the migrated install.
+     *
+     * Older builds stored `<files>/engine-files/engine-virtual/<uid>/<pkg>`; the installer moves
+     * that tree into `blackbox/data/{app,user}/...` on first use. Without this the stored
+     * `virtualApkPath` would keep pointing at a directory that no longer exists and every such app
+     * would ask the user to re-add it.
+     */
+    private fun migrateLayouts() {
+        val packageInstaller = installer ?: return
+        var changed = false
+        synchronized(lock) {
+            for ((appKey, app) in apps.entries.toList()) {
+                val layout = try {
+                    packageInstaller.migrate(app.packageName, app.userId)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "layout migration failed for ${app.packageName}", error)
+                    null
+                }
+                if (layout == null) continue
+                val conf = try {
+                    layout.readConf()
+                } catch (error: Throwable) {
+                    null
+                }
+                val migrated = app.copy(
+                    virtualApkPath = layout.apkFile.absolutePath,
+                    mainActivity = app.mainActivity.ifEmpty { conf?.mainActivity.orEmpty() },
+                    splitApkPaths = layout.splitFiles().map { it.absolutePath },
+                    splitNames = layout.splitNames()
+                )
+                if (migrated != app) {
+                    apps[appKey] = migrated
+                    changed = true
+                    Log.i(TAG, "re-homed ${app.packageName} at ${migrated.virtualApkPath}")
+                }
+            }
+            if (changed) persistApps()
+        }
     }
 
     /** Called with [lock] held. */
@@ -425,46 +467,79 @@ class ReCloneEngine(
         app.virtualApkPath,
         app.mainActivity,
         app.slot.toString(),
-        app.requestedPermissions.joinToString(PERMISSION_SEPARATOR)
+        app.requestedPermissions.joinToString(PERMISSION_SEPARATOR),
+        app.splitApkPaths.joinToString(SPLIT_SEPARATOR),
+        app.splitNames.joinToString(SPLIT_SEPARATOR)
     ).joinToString(FIELD_SEPARATOR) { Uri.encode(it) }
 
     private fun deserialize(raw: String): VirtualAppInfo? {
         val fields = raw.split(FIELD_SEPARATOR).map { Uri.decode(it) }
         return try {
-            if (fields.firstOrNull() == RECORD_VERSION) {
-                if (fields.size < 13) return null
-                VirtualAppInfo(
-                    packageName = fields[1],
-                    label = fields[2],
-                    versionName = fields[3],
-                    versionCode = fields[4].toLong(),
-                    sourcePath = fields[5],
-                    userId = fields[6].toInt(),
-                    installedAt = fields[7].toLong(),
-                    status = runCatching { VirtualAppStatus.valueOf(fields[8]) }
-                        .getOrDefault(VirtualAppStatus.INSTALLED),
-                    virtualApkPath = fields[9],
-                    mainActivity = fields[10],
-                    slot = fields[11].toInt(),
-                    requestedPermissions = fields[12]
-                        .split(PERMISSION_SEPARATOR)
-                        .filter { it.isNotEmpty() }
-                )
-            } else {
-                // Legacy record (8 fields, no version prefix): keep the app, mark it unprepared
-                // so the UI offers a re-add instead of launching an app with no APK copy.
-                if (fields.size != LEGACY_FIELD_COUNT) return null
-                VirtualAppInfo(
-                    packageName = fields[0],
-                    label = fields[1],
-                    versionName = fields[2],
-                    versionCode = fields[3].toLong(),
-                    sourcePath = fields[4],
-                    userId = fields[5].toInt(),
-                    installedAt = fields[6].toLong(),
-                    status = runCatching { VirtualAppStatus.valueOf(fields[7]) }
-                        .getOrDefault(VirtualAppStatus.INSTALLED)
-                )
+            when {
+                fields.firstOrNull() == RECORD_VERSION -> {
+                    if (fields.size < 15) return null
+                    VirtualAppInfo(
+                        packageName = fields[1],
+                        label = fields[2],
+                        versionName = fields[3],
+                        versionCode = fields[4].toLong(),
+                        sourcePath = fields[5],
+                        userId = fields[6].toInt(),
+                        installedAt = fields[7].toLong(),
+                        status = runCatching { VirtualAppStatus.valueOf(fields[8]) }
+                            .getOrDefault(VirtualAppStatus.INSTALLED),
+                        virtualApkPath = fields[9],
+                        mainActivity = fields[10],
+                        slot = fields[11].toInt(),
+                        requestedPermissions = fields[12]
+                            .split(PERMISSION_SEPARATOR)
+                            .filter { it.isNotEmpty() },
+                        splitApkPaths = fields[13]
+                            .split(SPLIT_SEPARATOR)
+                            .filter { it.isNotEmpty() },
+                        splitNames = fields[14]
+                            .split(SPLIT_SEPARATOR)
+                            .filter { it.isNotEmpty() }
+                    )
+                }
+                // A record written before split APKs were recorded: keep the app, its splits are
+                // picked up from the install directory by migrateLayouts().
+                fields.firstOrNull() == LEGACY_RECORD_VERSION -> {
+                    if (fields.size < 13) return null
+                    VirtualAppInfo(
+                        packageName = fields[1],
+                        label = fields[2],
+                        versionName = fields[3],
+                        versionCode = fields[4].toLong(),
+                        sourcePath = fields[5],
+                        userId = fields[6].toInt(),
+                        installedAt = fields[7].toLong(),
+                        status = runCatching { VirtualAppStatus.valueOf(fields[8]) }
+                            .getOrDefault(VirtualAppStatus.INSTALLED),
+                        virtualApkPath = fields[9],
+                        mainActivity = fields[10],
+                        slot = fields[11].toInt(),
+                        requestedPermissions = fields[12]
+                            .split(PERMISSION_SEPARATOR)
+                            .filter { it.isNotEmpty() }
+                    )
+                }
+                else -> {
+                    // Legacy record (8 fields, no version prefix): keep the app, mark it unprepared
+                    // so the UI offers a re-add instead of launching an app with no APK copy.
+                    if (fields.size != LEGACY_FIELD_COUNT) return null
+                    VirtualAppInfo(
+                        packageName = fields[0],
+                        label = fields[1],
+                        versionName = fields[2],
+                        versionCode = fields[3].toLong(),
+                        sourcePath = fields[4],
+                        userId = fields[5].toInt(),
+                        installedAt = fields[6].toLong(),
+                        status = runCatching { VirtualAppStatus.valueOf(fields[7]) }
+                            .getOrDefault(VirtualAppStatus.INSTALLED)
+                    )
+                }
             }
         } catch (error: NumberFormatException) {
             null
@@ -480,7 +555,13 @@ class ReCloneEngine(
         private const val APPS_KEY = "virtual_apps"
         private const val FIELD_SEPARATOR = "|"
         private const val PERMISSION_SEPARATOR = ","
-        private const val RECORD_VERSION = "v2"
+        private const val SPLIT_SEPARATOR = ","
+
+        /** Current record: adds split APK paths and names. */
+        private const val RECORD_VERSION = "v3"
+
+        /** Split-less record written by earlier builds; still readable. */
+        private const val LEGACY_RECORD_VERSION = "v2"
         private const val LEGACY_FIELD_COUNT = 8
 
         private fun key(packageName: String, userId: Int) = "$userId/$packageName"

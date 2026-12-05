@@ -1,6 +1,7 @@
 package io.reclone.engine.launch
 
 import io.reclone.engine.api.VirtualAppInfo
+import io.reclone.engine.install.VirtualPackageLayout
 
 /**
  * Everything the guest process needs for one launch, carried through the process allocator.
@@ -27,6 +28,17 @@ data class LaunchSpec(
      * happens to request it again.
      */
     val grantedPermissions: List<String> = emptyList(),
+    /**
+     * Split APKs of this install (base first). The guest cannot resolve split resources or the
+     * native libraries that live in an ABI split without them.
+     */
+    val splitApkPaths: List<String> = emptyList(),
+    /** Split names matching [splitApkPaths], in the same order. */
+    val splitNames: List<String> = emptyList(),
+    /** `<root>/data/user/<uid>/<pkg>`; the guest's `ApplicationInfo.dataDir`. */
+    val dataDir: String = "",
+    /** The mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory. */
+    val externalDir: String = "",
     val processName: String
 ) {
     val isUsable: Boolean
@@ -39,18 +51,29 @@ data class LaunchSpec(
             slot: Int,
             processName: String,
             grantedPermissions: List<String> = emptyList()
-        ): LaunchSpec = LaunchSpec(
-            sessionId = session.id,
-            packageName = app.packageName,
-            userId = app.userId,
-            slot = slot,
-            token = session.token,
-            apkPath = app.virtualApkPath,
-            mainActivity = app.mainActivity,
-            label = app.label,
-            permissions = app.requestedPermissions,
-            grantedPermissions = grantedPermissions,
-            processName = processName
-        )
+        ): LaunchSpec {
+            val apk = java.io.File(app.virtualApkPath)
+            return LaunchSpec(
+                sessionId = session.id,
+                packageName = app.packageName,
+                userId = app.userId,
+                slot = slot,
+                token = session.token,
+                apkPath = app.virtualApkPath,
+                mainActivity = app.mainActivity,
+                label = app.label,
+                permissions = app.requestedPermissions,
+                grantedPermissions = grantedPermissions,
+                splitApkPaths = app.splitApkPaths,
+                splitNames = app.splitNames,
+                // Derived from the stored APK path so an install made by an older build (or one
+                // whose record was migrated) still resolves to the right data directory.
+                dataDir = VirtualPackageLayout.dataDirFor(apk, app.userId, app.packageName)
+                    ?.absolutePath.orEmpty(),
+                externalDir = VirtualPackageLayout.externalDirFor(apk, app.userId, app.packageName)
+                    ?.absolutePath.orEmpty(),
+                processName = processName
+            )
+        }
     }
 }

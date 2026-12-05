@@ -46,12 +46,17 @@
 - The engine log is **in memory only**. `LogStore` (bounded 4000-line ring) lives in the host
   process; `Log` feeds it from every process. There is no log file any more, so the Debug tab cannot
   show lines from an earlier session and a crash leaves nothing behind.
-- Guest processes (`:guestN`) stream their lines to the host over `LogChannel`, an abstract-namespace
-  `LocalSocket` named `reclone.diagnostics.<uid>`. That is deliberate: a TCP `ServerSocket` would
-  need the `INTERNET` permission and a filesystem socket would be a file. Do not "simplify" it to
-  either.
-- `Log.install(context)` picks the role by process name: the package process owns the store and
-  opens the server, every `:guestN` connects as a client. Call sites never change.
+- The transport is **logcat**, not a socket: every process prints under the single tag `RCL` as
+  `label|tag|message`, the host appends its own lines to the store directly, and `LogcatPoller`
+  (a `HandlerThread` re-posting a ~600 ms `logcat -d -t 400 -s …` dump) reads the tag back and adds
+  the `:guestN` lines. logcat already restricts an app to its own UID's entries and every guest
+  shares the host UID, so no `INTERNET` permission and no IPC of our own is involved. Do not
+  reintroduce `LocalSocket`/`ServerSocket` or a log file.
+- `TagFilter` decides what is collected: `RCL` always, anything else only after
+  `Log.watchTag("Tag")` (trailing `*` = prefix). `LaunchCoordinator.prepare()` watches the guest
+  package name; the poller's first tick only records what is already in the buffer (no backfill).
+- `Log.install(context)` starts the poller in the host process only; guests just log. A failed poll
+  degrades to "engine lines only" and is reported by `Log.describe()` / `Log.isPolling()`.
 - The Debug tab subscribes through `VirtualEngine.observeDiagnostics` (backlog once, then each new
   line) instead of polling. `clearDiagnostics()` empties the ring and pushes an empty snapshot to
   every subscriber, so the visible log clears immediately.
@@ -60,6 +65,25 @@
   native failure such as a refused hidden-API field write would stay invisible without adb. The sink
   is attached by `NativeCore`'s static initializer right after JNI registration and reported by
   `NativeCore.isLogSinkAttached()`.
+
+## Storage layout
+
+- Virtual apps are packaged exactly like BlackBox's `BEnvironment`: `<host data>/blackbox/` with
+  `data/app/<pkg>/{base.apk,split/<name>.apk,lib/,package.conf}` and
+  `data/user/<uid>/<pkg>/{files,cache,databases,lib}` plus `data/user_de/<uid>/<pkg>`. The app dir is
+  shared between virtual users; the data dirs are per user. `VirtualPackageLayout` is the only place
+  that knows these paths — `VirtualPackageLayoutTest` and `verify_static.sh` pin them.
+- Installs from before this layout (`files/engine-files/engine-virtual/<uid>/<pkg>`) are migrated by
+  `ReCloneEngine.migrateLayouts()` on load; never ask the user to re-add an app instead of migrating.
+- **Split APKs are first class**: the installer copies every split, extracts `.so` files from the base
+  *and* the splits (an ABI split is where they live), and the guest builds its `PathClassLoader` dex
+  path plus `AssetManager` from the whole set, filling `ApplicationInfo.splitSourceDirs`/`splitNames`.
+  A base-only install of a Play app fails with `Resources$NotFoundException`/`UnsatisfiedLinkError`.
+- The guest calls `WebView.setDataDirectorySuffix("<uid>:<pkg>:<process>")` before creating the guest
+  `Application`; without it the first page load in `:guestN` crashes the app ("Using WebView from
+  more than one process at once with the same data directory is not supported").
+- `docs/BLACKBOX_COMPARISON.md` is the side-by-side with the reference implementation; update it when
+  the lifecycle, layout or split handling changes.
 
 ## UI stack (`:app`)
 
