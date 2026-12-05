@@ -422,8 +422,6 @@ public final class GuestRuntime implements GuestEnvironment {
         String deRoot = deviceProtectedDir.getAbsolutePath();
         File apkDir = apkFile.getParentFile();
         String apkRoot = apkDir == null ? null : apkDir.getAbsolutePath();
-        String externalRoot = externalDir.getAbsolutePath();
-        String externalObbRoot = externalObbDir.getAbsolutePath();
         // A device whose host runs in a secondary profile reports /storage/emulated/10, and app
         // code hardcodes both that and 0; every alias has to reach the same subtree.
         String emulated = Environment.getExternalStorageDirectory().getAbsolutePath();
@@ -441,26 +439,34 @@ public final class GuestRuntime implements GuestEnvironment {
         // targets; mapping both onto one directory makes an app that writes to both clobber them.
         // Every hardcoded root (/sdcard, /mnt/sdcard, /storage/self/primary, the device's real
         // emulated user) comes from one table, so a path can never get two different targets.
+        File externalUserDir = externalUserDirOf(externalDir);
         Map<String, File> externalRules = VirtualPackageLayout.externalRules(
                 packageName,
                 VirtualStorage.emulatedUserId(),
-                externalUserDirOf(externalDir),
+                externalUserDir,
                 emulated);
         for (Map.Entry<String, File> rule : externalRules.entrySet()) {
             NativeCore.addIoRule(rule.getKey(), rule.getValue().getAbsolutePath());
         }
 
+        // The whole emulated storage root now belongs to the guest, so the sandbox has to exist
+        // before the guest asks for it: an app that lists /sdcard/DCIM must get an empty
+        // directory, not a failed listing.
+        prepareExternalSandbox(externalUserDir);
+
         // The host's own directories must never be rewritten, or the engine would isolate itself.
         // The redirect targets are whitelisted too, so a guest path that resolves into the guest's
         // own sandbox is not rewritten a second time.
+        addHostExternalWhitelists(hostContext);
         NativeCore.addIoWhitelist(hostContext.getFilesDir().getAbsolutePath());
         NativeCore.addIoWhitelist(hostContext.getCacheDir().getAbsolutePath());
         NativeCore.addIoWhitelist(hostContext.getPackageCodePath());
         NativeCore.addIoWhitelist(dataRoot);
         NativeCore.addIoWhitelist(filesDir.getAbsolutePath());
         NativeCore.addIoWhitelist(deRoot);
-        NativeCore.addIoWhitelist(externalRoot);
-        NativeCore.addIoWhitelist(externalObbRoot);
+        // Only *this* user's sandbox, never the shared `virtual/` root: a guest that spells out
+        // another user's sandbox path must be redirected back into its own tree, not handed it.
+        NativeCore.addIoWhitelist(externalUserDir.getAbsolutePath());
         NativeCore.addIoWhitelist(procDir.getAbsolutePath());
         if (apkRoot != null) {
             NativeCore.addIoWhitelist(apkRoot);
@@ -523,6 +529,54 @@ public final class GuestRuntime implements GuestEnvironment {
             return new File(fromPayload);
         }
         return derived;
+    }
+
+    /**
+     * Creates the guest's sandbox roots up front.
+     *
+     * A guest that lists `/sdcard/DCIM` should see an empty directory rather than a failed
+     * listing, and the first write into a top-level directory must not be what creates it.
+     */
+    private static void prepareExternalSandbox(File sandbox) {
+        String[] directories = {
+                "DCIM",
+                "Pictures",
+                "Movies",
+                "Music",
+                "Documents",
+                "Download",
+                "Android/data",
+                "Android/obb",
+                "Android/media",
+        };
+        sandbox.mkdirs();
+        for (String directory : directories) {
+            new File(sandbox, directory).mkdirs();
+        }
+    }
+
+    /**
+     * Whitelists the host's own external directories.
+     *
+     * The entire emulated storage root is redirected into the guest sandbox, so without this the
+     * engine's own external files — and the sandbox itself, which lives under
+     * `Android/data/<host>/` — would be rewritten a second time.
+     */
+    private static void addHostExternalWhitelists(Context hostContext) {
+        // Deliberately not the whole `Android/data/<host>` directory: the virtual tree of every
+        // user lives below it, and whitelisting the parent would hand each guest the others.
+        File hostFiles = hostContext.getExternalFilesDir(null);
+        if (hostFiles != null) {
+            NativeCore.addIoWhitelist(hostFiles.getAbsolutePath());
+        }
+        File hostCache = hostContext.getExternalCacheDir();
+        if (hostCache != null) {
+            NativeCore.addIoWhitelist(hostCache.getAbsolutePath());
+        }
+        File hostObb = hostContext.getObbDir();
+        if (hostObb != null) {
+            NativeCore.addIoWhitelist(hostObb.getAbsolutePath());
+        }
     }
 
     /**

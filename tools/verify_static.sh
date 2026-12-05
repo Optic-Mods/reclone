@@ -870,13 +870,164 @@ for alias in ('"/sdcard/Android', '"/mnt/sdcard', '"/storage/self/primary'):
     if alias in guest:
         problems.append('GuestRuntime hardcodes the %s storage alias' % alias)
 
+# The sandbox covers the whole storage root, not only Android/data/<pkg>.
+if 'rules[root] = externalUserDir' not in layout:
+    problems.append('VirtualPackageLayout no longer maps the storage root itself')
+for alias in ('"/sdcard"', '"/mnt/sdcard"', '"/storage/self/primary"',
+              '/mnt/user/', '/data/media/'):
+    if alias not in layout:
+        problems.append('VirtualPackageLayout lost the %s alias' % alias)
+
+for needle in ('prepareExternalSandbox(', 'addHostExternalWhitelists('):
+    if needle not in guest:
+        problems.append('GuestRuntime no longer sets up the file sandbox (%s)' % needle)
+
+uniformer = read('reclone/src/main/cpp/IOUniformer.cpp')
+# Every path-taking libc entry point an app can reach has to be redirected, or a file operation
+# escapes the sandbox through a call that was simply not hooked.
+for symbol in ('open', 'openat', 'fopen', 'stat', 'lstat', 'fstatat', 'statx', 'access',
+               'faccessat', 'readlink', 'readlinkat', 'opendir', 'scandir', 'mkdir',
+               'mkdirat', 'rmdir', 'unlink', 'unlinkat', 'remove', 'rename', 'renameat',
+               'link', 'linkat', 'symlink', 'symlinkat', 'chmod', 'fchmodat', 'chown',
+               'fchownat', 'lchown', 'truncate', 'utimensat', 'creat'):
+    if '{"%s",' % symbol not in uniformer:
+        problems.append('IOUniformer does not hook %s()' % symbol)
+
 for problem in problems:
     print('FAIL  %s' % problem)
 if not problems:
-    print('      guest path preserved under virtual/<uid>/storage/emulated/<n>')
+    print('      whole storage root sandboxed in virtual/<uid>/storage/emulated/<n>')
 sys.exit(1 if problems else 0)
 PY
     if [ $? -eq 0 ]; then pass; else fail 'virtual storage layout drifted'; fi
+}
+
+check_source_syntax() {
+    printf '== Source syntax (comments and braces)\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+SKIP = {'.git', 'build', '.gradle', '.idea', 'reference', 'uploads', '.base', '.polydev', 'tmp'}
+root = sys.argv[1]
+problems = []
+
+
+def scan(path, relative):
+    """Blanks out strings and comments, then checks every brace/comment closes.
+
+    A source file that was cut short or written twice (the build then fails with
+    "Unclosed comment" / "Missing '}'" far from the real spot) is caught here instead.
+    """
+    text = open(path, encoding='utf-8').read()
+    i = 0
+    line = 1
+    n = len(text)
+    depth = 0
+    state = 'code'
+    opened_at = 0
+    while i < n:
+        char = text[i]
+        if char == '\n':
+            line += 1
+        if state == 'code':
+            if text.startswith('//', i):
+                end = text.find('\n', i)
+                i = n if end < 0 else end
+                continue
+            if text.startswith('/*', i):
+                state, opened_at = 'block', line
+                i += 2
+                continue
+            if char == '"':
+                # Kotlin raw strings: """ ... """
+                state, opened_at = ('raw', line) if text.startswith('"""', i) else ('str', line)
+                i += 3 if state == 'raw' else 1
+                continue
+            if char == "'":
+                # A Kotlin backticked identifier (`fun `name with 'quotes'``) is not a char
+                # literal: skip to the closing backtick and keep going.
+                if i > 0 and text[i - 1] == '`':
+                    end = text.find('`', i + 1)
+                    i = n if end < 0 else end + 1
+                    continue
+                state, opened_at = 'chr', line
+                i += 1
+                continue
+            if char == '`':
+                end = text.find('`', i + 1)
+                i = n if end < 0 else end + 1
+                continue
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth < 0:
+                    problems.append('%s:%d closes a brace that was never opened'
+                                    % (relative, line))
+                    return
+        elif state == 'block':
+            if text.startswith('*/', i):
+                state = 'code'
+                i += 2
+                continue
+        elif state in ('str', 'raw'):
+            if text.startswith('${', i) and state == 'str':
+                # Template expression: braces inside it are code, not string content.
+                brace = 1
+                i += 2
+                while i < n and brace:
+                    if text[i] == '{':
+                        brace += 1
+                    elif text[i] == '}':
+                        brace -= 1
+                    elif text[i] == '\n':
+                        line += 1
+                    i += 1
+                continue
+            if char == '\\' and state == 'str':
+                i += 2
+                continue
+            if state == 'raw' and text.startswith('"""', i):
+                state = 'code'
+                i += 3
+                continue
+            if state == 'str' and char == '"':
+                state = 'code'
+        elif state == 'chr':
+            if char == '\\':
+                i += 2
+                continue
+            if char == "'":
+                state = 'code'
+        i += 1
+
+    if state == 'block':
+        problems.append('%s: comment opened on line %d is never closed'
+                        % (relative, opened_at))
+    elif state in ('str', 'raw', 'chr'):
+        problems.append('%s: %s opened on line %d is never closed'
+                        % (relative, state, opened_at))
+    elif depth != 0:
+        problems.append('%s ends with %d unclosed brace(s)' % (relative, depth))
+
+
+for project in ('reclone/src', 'app/src'):
+    for base, dirs, files in os.walk(os.path.join(root, project)):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for name in files:
+            if not name.endswith(('.kt', '.java')):
+                continue
+            path = os.path.join(base, name)
+            scan(path, os.path.relpath(path, root))
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      every source file has balanced comments and braces')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'a source file is truncated or unbalanced'; fi
 }
 
 printf 'ReClone static verification\n\n'
@@ -892,6 +1043,7 @@ check_sources
 check_permissions
 check_launch_ids
 check_storage_layout
+check_source_syntax
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

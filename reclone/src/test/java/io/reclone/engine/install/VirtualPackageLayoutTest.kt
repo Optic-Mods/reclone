@@ -114,6 +114,42 @@ class VirtualPackageLayoutTest {
     }
 
     @Test
+    fun `the whole storage root is sandboxed, not just Android data`() {
+        val layout = layout()
+        val rules = VirtualPackageLayout.externalRules(
+            pkg, 0, layout.externalUserDir, "/storage/emulated/0"
+        )
+
+        for (root in listOf(
+            "/storage/emulated/0",
+            "/sdcard",
+            "/mnt/sdcard",
+            "/storage/self/primary",
+            "/mnt/user/0/primary",
+            "/data/media/0"
+        )) {
+            assertEquals(
+                "$root must resolve into the virtual user's sandbox",
+                layout.externalUserDir,
+                rules[root]
+            )
+        }
+    }
+
+    @Test
+    fun `no guest path resolves outside the sandbox`() {
+        val layout = layout(userId = 3, emulatedUser = 10)
+        val rules = VirtualPackageLayout.externalRules(
+            pkg, 10, layout.externalUserDir, "/storage/emulated/10"
+        )
+
+        // This is the invariant of the file sandbox: an app reading /sdcard lands in its own tree.
+        val sandbox = layout.externalUserDir.absolutePath
+        val escaping = rules.filterValues { !it.absolutePath.startsWith(sandbox) }
+        assertTrue("targets outside the sandbox: $escaping", escaping.isEmpty())
+    }
+
+    @Test
     fun `uninstalling one user keeps the other user's data and the shared apk`() {
         val user0 = layout(userId = 0)
         val user10 = layout(userId = 10)

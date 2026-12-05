@@ -7,8 +7,8 @@ import java.net.URLEncoder
 /**
  * Engine-owned on-disk layout of one virtual app.
  *
- * The shape mirrors BlackBox's `BEnvironment` exactly, so paths, path-based SDK checks and
- * `getFilesDir().getParentFile()` tricks all behave the way they do in a real install:
+ * The shape mirrors a real Android install, so paths, path-based SDK checks and
+ * `getFilesDir().getParentFile()` tricks all behave the way they do on a device:
  *
  * ```
  * <host data>/virtual/
@@ -22,15 +22,15 @@ import java.net.URLEncoder
  * ```
  *
  * External storage is not inside this private tree: it lives in the host's app-specific external
- * directory, one subtree per virtual user, so a guest's "external" files are real external files:
+ * directory, one subtree per virtual user, and the guest's own path is preserved below it:
  *
  * ```
- * /storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>      Android/data/<pkg>
- * /storage/emulated/0/Android/data/<host>/virtual/<uid>/obb/<pkg>  Android/obb/<pkg>
+ * /storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>
+ * /storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/obb/<pkg>
  * ```
  *
- * The app directory is shared by every virtual user (as in BlackBox) while the data directories
- * are per user, so a second profile or a reinstall cannot disturb the other's data.
+ * The app directory is shared by every virtual user while the data directories are per user, so a
+ * second profile or a reinstall cannot disturb the other's data.
  *
  * Pure path/IO logic (no Android types) so it can be unit tested on the JVM.
  */
@@ -413,12 +413,18 @@ class VirtualPackageLayout(
         )
 
         /**
-         * Every guest-visible spelling of one app's external storage, mapped to its real target.
+         * Every guest-visible spelling of emulated storage, mapped into that user's sandbox.
+         *
+         * The **whole** storage root is redirected, not only `Android/data/<pkg>`: an app that
+         * opens `/sdcard/DCIM/photo.jpg` must read the copy inside its own virtual user instead of
+         * the device's real photo. That is what makes the virtual user directory the only
+         * filesystem the guest can reach.
          *
          * App code hardcodes any of these roots (`/sdcard`, `/mnt/sdcard`,
-         * `/storage/self/primary`, and on a secondary profile `/storage/emulated/10`), so all of
-         * them have to resolve to the same subtree. Returning a map is what makes that checkable:
-         * one guest path can only ever have one target, and a test pins it.
+         * `/storage/self/primary`, `/mnt/user/0/primary`, `/data/media/0`, and on a secondary
+         * profile `/storage/emulated/10`), so all of them resolve to the same subtree. Returning a
+         * map is what makes that checkable: one guest path can only ever have one target, and a
+         * test pins it.
          */
         @JvmStatic
         fun externalRules(
@@ -435,12 +441,20 @@ class VirtualPackageLayout(
                 "/sdcard",
                 "/mnt/sdcard",
                 "/storage/self/primary",
+                "/mnt/user/$emulatedUser/primary",
+                "/mnt/user/0/primary",
+                // The real directory behind /storage/emulated/<n>; some native code uses it.
+                "/data/media/$emulatedUser",
+                "/data/media/0",
                 emulatedRoot.trimEnd('/')
             ).filter { it.isNotEmpty() }.distinct()
             val rules = LinkedHashMap<String, File>()
             for (root in roots) {
-                // Both aliases point at the canonical target, so `/sdcard/Android/data/<pkg>` and
-                // `/storage/emulated/0/Android/data/<pkg>` are the same directory, not two copies.
+                // The root itself: everything below it belongs to this virtual user alone.
+                rules[root] = externalUserDir
+                // Kept explicit so data and obb stay separate trees even if the root rule changes:
+                // `/sdcard/Android/data/<pkg>` and `/storage/emulated/0/Android/data/<pkg>` are the
+                // same directory, not two copies.
                 rules["$root/$ANDROID_DIR/$DATA_DIR/$safeName"] =
                     File(externalUserDir, "$ANDROID_DIR/$DATA_DIR/$safeName")
                 rules["$root/$ANDROID_DIR/$OBB_DIR/$safeName"] =
