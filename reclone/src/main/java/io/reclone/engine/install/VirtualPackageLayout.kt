@@ -14,7 +14,7 @@ import java.net.URLEncoder
  * <host data>/blackbox/
  *   system/                          engine state (BlackBox: user.conf, uid.conf, ...)
  *   data/app/<pkg>/base.apk          CopyExecutor -> getBaseApkDir
- *   data/app/<pkg>/lib/*.so          CopyExecutor -> getAppLibDir
+ *   data/app/<pkg>/lib/<native libs> CopyExecutor -> getAppLibDir
  *   data/app/<pkg>/split/<name>.apk  split APK set (BlackBox has no equivalent)
  *   data/app/<pkg>/package.conf      BPackageSettings -> getPackageConf
  *   data/user/<uid>/<pkg>/{files,cache,databases,lib}
