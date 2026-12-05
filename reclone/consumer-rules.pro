@@ -21,4 +21,3 @@
 -keep class io.reclone.engine.hook.HiddenApiBypass$Mirrors { *; }
 -keep class io.reclone.engine.hook.HiddenApiBypass$Mirrors$* { *; }
 -keepclassmembers class io.reclone.engine.hook.HiddenApiBypass$Mirrors$* { <fields>; }
--dontoptimize class io.reclone.engine.hook.HiddenApiBypass$*

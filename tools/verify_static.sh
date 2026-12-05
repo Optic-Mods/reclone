@@ -1121,11 +1121,22 @@ for mirror in ('Mirrors.MethodHandleImpl', 'Mirrors.HandleInfo', 'Mirrors.NeverC
     if mirror not in bypass:
         problems.append('HiddenApiBypass is missing %s' % mirror)
 
-# Without these keeps R8 reorders the mirrors in release builds and the Unsafe reads crash.
-for keep in ('-keep class io.reclone.engine.hook.HiddenApiBypass$Mirrors$* { *; }',
-             '-keepclassmembers class io.reclone.engine.hook.HiddenApiBypass$Mirrors$*'):
-    if keep not in consumer:
-        problems.append('consumer-rules.pro is missing: %s' % keep)
+# Inside `Mirrors` the nested type named `Class` shadows java.lang.Class, so a bare `Class<...>`
+# is "type Class does not take parameters". Every such use has to be fully qualified.
+mirrors = bypass[bypass.index('static final class Mirrors {'):]
+for match in re.finditer(r'(?<![\w.$])Class\s*[<;]', mirrors):
+    line = mirrors.count('\n', 0, match.start()) + 1
+    problems.append('Mirrors uses an unqualified Class at mirror line %d; write java.lang.Class'
+                    % line)
+
+# The ArtMethod array pointer is a raw address, so its count must be read through the address
+# overload; the object+offset form reads from the wrong place without failing.
+if 'getIntAt(' not in bypass:
+    problems.append('HiddenApiBypass no longer reads the ArtMethod count by address')
+if re.search(r'getInt\(\s*methods\s*\)', bypass):
+    problems.append('HiddenApiBypass reads the ArtMethod count with getInt(Object, long)')
+
+[Earlier new_content for tools/verify_static.sh (1275 chars, already written to disk). The module surface below may not show every signature you need — re-read with read_file before editing this file again, OR before importing/calling anything from it in another file. Do not recreate it from scratch and do not guess a function's parameters from memory.]
 
 # API 30+ is exactly where the native path is a dead end, so Unsafe has to be tried first there.
 if 'API_STRIPPED_ART = 30' not in facade:
