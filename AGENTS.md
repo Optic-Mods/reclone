@@ -54,6 +54,17 @@
   classloader; `GuestInstrumentation.applyGuestConfiguration` then swaps the activity's `mBase` for
   the guest `Context`, so app code sees guest paths while `getContentResolver`,
   `getOpPackageName` and `getAttributionSource` keep delegating to the host base.
+- **The guest `Application` must be the one every door returns.** Guest code reaches it through
+  three separate APIs, and all three have to answer with the *same* guest instance:
+  `GuestContext.getApplicationContext()` (never `return this` — libraries cast the result straight to
+  `Application`), `Activity.mApplication` (what `Activity.getApplication()` reads, bypassing the
+  swapped base context), and `ActivityThread.mInitialApplication` + `LoadedApk.mApplication` (what
+  `ActivityThread.currentApplication()` and framework-created contexts return). Leaving any of them
+  on the host value crashes guest startup with `ReCloneApplication cannot be cast to <guest app
+  class>` (Compose `AndroidViewModel`) or `<wrapper> cannot be cast to android.app.Application`.
+  `tools/verify_static.sh` (`check_guest_application`) fails if one of the three is missing.
+  Do **not** also replace `LoadedApk.mApplicationInfo`: host contexts would then report the guest
+  package, and engine code reading them breaks.
 
 ## Diagnostics
 

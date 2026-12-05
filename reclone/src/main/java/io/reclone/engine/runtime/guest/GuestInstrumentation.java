@@ -100,6 +100,17 @@ public class GuestInstrumentation extends Instrumentation {
             if (guestContext != null) {
                 QuietReflector.setField(activity, "mBase", guestContext);
             }
+            // Activity.getApplication() reads this field directly, so it keeps returning the host
+            // Application until it is written here. That is what kills Compose apps: the
+            // AndroidViewModel factory passes it to a constructor expecting the guest class and
+            // throws "ReCloneApplication cannot be cast to <guest app class>".
+            android.app.Application guestApplication = environment.guestApplication();
+            if (guestApplication != null
+                    && !QuietReflector.setField(activity, "mApplication", guestApplication)) {
+                // getApplication() stays on the host instance when this is refused, which shows up
+                // as a ClassCastException in the guest rather than as a launch failure.
+                Log.w(TAG, "cannot correct Activity.mApplication (hidden-API refused)");
+            }
             Resources resources = environment.resources();
             if (resources != null) {
                 QuietReflector.setField(activity, "mResources", resources);

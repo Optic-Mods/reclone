@@ -34,6 +34,7 @@ import java.util.Map;
 
 import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.hook.HiddenApi;
+import io.reclone.engine.hook.QuietReflector;
 import io.reclone.engine.hook.HookManager;
 import io.reclone.engine.hook.hooks.ActivityManagerHook;
 import io.reclone.engine.hook.hooks.AppOpsHook;
@@ -769,6 +770,42 @@ public final class GuestRuntime implements GuestEnvironment {
                 hostResources.getConfiguration());
     }
 
+    /**
+     * Makes the guest {@code Application} the process's application.
+     *
+     * <p>{@code ActivityThread.mInitialApplication} is what
+     * {@code ActivityThread.currentApplication()} returns, and {@code LoadedApk.mApplication} is
+     * what {@code ContextImpl.getApplicationContext()} returns for any framework-created context
+     * in this process. Left alone, both hand guest code the host's {@code Application} — an
+     * {@code AndroidViewModel} built from it then dies with
+     * "ReCloneApplication cannot be cast to &lt;guest app class&gt;".
+     *
+     * <p>A guest process hosts exactly one virtual package, so replacing the process-wide value is
+     * correct here rather than a leak between guests.
+     */
+    private void bindProcessApplication(Application guestApplication) {
+        Class<?> activityThreadClass = QuietReflector.findClass("android.app.ActivityThread");
+        Object activityThread = activityThreadClass == null ? null
+                : QuietReflector.callStatic(activityThreadClass, "currentActivityThread");
+        if (activityThread == null) {
+            Log.w(TAG, "no ActivityThread; the guest Application stays private to the guest context");
+            return;
+        }
+        boolean initial = QuietReflector.setField(activityThread, "mInitialApplication",
+                guestApplication);
+        Object boundApplication = QuietReflector.getField(activityThread, "mBoundApplication");
+        Object loadedApk = boundApplication == null ? null
+                : QuietReflector.getField(boundApplication, "info");
+        boolean apk = false;
+        if (loadedApk != null) {
+            apk = QuietReflector.setField(loadedApk, "mApplication", guestApplication);
+        }
+        if (!initial && !apk) {
+            Log.w(TAG, "cannot bind the guest Application to the process"
+                    + " (hidden-API reflection refused)");
+        }
+    }
+
     private void installHooks() {
         HookManager manager = HookManager.get();
         InstrumentationHook instrumentationHook = new InstrumentationHook();
@@ -821,11 +858,16 @@ public final class GuestRuntime implements GuestEnvironment {
             Class<?> applicationClass = Class.forName(applicationInfo.className, true, classLoader);
             application = (Application) applicationClass.getDeclaredConstructor().newInstance();
 
+            // The guest Application has to be the answer to getApplicationContext() before its own
+            // onCreate() runs: plenty of apps resolve themselves during startup.
+            guestContext.setGuestApplication(application);
+
             Method attachBaseContext = android.content.ContextWrapper.class
                     .getDeclaredMethod("attachBaseContext", Context.class);
             attachBaseContext.setAccessible(true);
             attachBaseContext.invoke(application, guestContext);
 
+            bindProcessApplication(application);
             application.onCreate();
             Log.i(TAG, "guest Application created: " + applicationInfo.className);
         } catch (Throwable error) {
@@ -925,6 +967,11 @@ public final class GuestRuntime implements GuestEnvironment {
     @Override
     public android.content.Context guestContext() {
         return context;
+    }
+
+    @Override
+    public Application guestApplication() {
+        return application;
     }
 
     public GuestContext context() {

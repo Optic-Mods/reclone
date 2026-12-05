@@ -1,5 +1,6 @@
 package io.reclone.engine.runtime.guest;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
@@ -19,6 +20,11 @@ import java.io.File;
  * <p>Filesystem paths returned here are the guest-visible ones ({@code /data/user/0/<pkg>}); the
  * native IO layer maps them onto the real per-package directory, so code that hardcodes
  * {@code /data/data/<pkg>} is isolated as well.
+ *
+ * <p>{@code getApplicationContext()} deliberately answers with the guest {@code Application} and
+ * not with this wrapper. Libraries cast that result straight to {@code Application}
+ * ({@code (Application) context.getApplicationContext()}), and a {@code ContextWrapper} there is a
+ * {@code ClassCastException} in the guest's own startup path.
  */
 public final class GuestContext extends ContextWrapper {
 
@@ -30,6 +36,8 @@ public final class GuestContext extends ContextWrapper {
     private final File filesDir;
     private final File cacheDir;
     private final File externalDir;
+
+    private volatile Application guestApplication;
 
     public GuestContext(Context base,
                         Resources resources,
@@ -49,6 +57,17 @@ public final class GuestContext extends ContextWrapper {
         this.externalDir = externalDir;
     }
 
+    /**
+     * Registers the guest {@code Application} this context answers for.
+     *
+     * <p>Called by the runtime right after the instance is created and before its
+     * {@code onCreate()}, because an app that resolves itself through
+     * {@code getApplicationContext()} during startup must already see itself.
+     */
+    void setGuestApplication(Application application) {
+        this.guestApplication = application;
+    }
+
     @Override
     public Resources getResources() {
         return resources;
@@ -64,9 +83,17 @@ public final class GuestContext extends ContextWrapper {
         return packageName;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Returns the guest {@code Application} once it exists. The wrapper is only a last resort
+     * before creation: returning the base context's application would hand out the host's, which is
+     * the leak this class exists to prevent.
+     */
     @Override
     public Context getApplicationContext() {
-        return this;
+        Application application = guestApplication;
+        return application != null ? application : this;
     }
 
     @Override

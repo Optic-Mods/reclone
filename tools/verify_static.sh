@@ -1043,6 +1043,53 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'a source file is truncated or unbalanced'; fi
 }
 
+check_guest_application() {
+    printf '== Guest application identity\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+problems = []
+
+def read(rel):
+    path = os.path.join(root, rel)
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.read()
+    except OSError:
+        problems.append('%s is missing' % rel)
+        return ''
+
+guest_dir = os.path.join('reclone', 'src', 'main', 'java', 'io', 'reclone', 'engine', 'runtime', 'guest')
+context = read(os.path.join(guest_dir, 'GuestContext.java'))
+runtime = read(os.path.join(guest_dir, 'GuestRuntime.java'))
+instrumentation = read(os.path.join(guest_dir, 'GuestInstrumentation.java'))
+
+# getApplicationContext() must answer with an Application: libraries cast the result to one.
+if 'setGuestApplication' not in context:
+    problems.append('GuestContext has no guest Application to answer getApplicationContext() with')
+if 'return application != null ? application : this;' not in context:
+    problems.append('GuestContext.getApplicationContext() does not return the guest Application')
+
+if 'guestContext.setGuestApplication(application)' not in runtime:
+    problems.append('GuestRuntime never registers the guest Application on the context')
+if 'mInitialApplication' not in runtime:
+    problems.append('GuestRuntime does not bind the guest Application to ActivityThread')
+
+# Activity.getApplication() reads mApplication directly, bypassing the swapped base context.
+if '"mApplication"' not in instrumentation:
+    problems.append('GuestInstrumentation does not correct Activity.mApplication')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      guest Application answers getApplicationContext, getApplication and the process')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'the guest Application identity chain is incomplete'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1057,6 +1104,7 @@ check_permissions
 check_launch_ids
 check_storage_layout
 check_source_syntax
+check_guest_application
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

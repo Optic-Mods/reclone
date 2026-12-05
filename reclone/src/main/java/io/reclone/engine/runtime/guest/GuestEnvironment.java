@@ -61,6 +61,15 @@ public interface GuestEnvironment {
      */
     android.content.Context guestContext();
 
+    /**
+     * The guest {@code Application} instance, or {@code null} before it is created.
+     *
+     * <p>Guest code reaches the application through several doors that all have to agree:
+     * {@code getApplicationContext()}, {@code Activity.getApplication()} and
+     * {@code ActivityThread.currentApplication()}. Each one is fed from this single instance.
+     */
+    android.app.Application guestApplication();
+
     /** True when the component is this process's proxy component. */
     boolean isProxyComponent(ComponentName component);
 
