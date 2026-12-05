@@ -55,6 +55,12 @@ public final class HiddenApiBypass {
     private static Method sObjectFieldOffset;
     private static Method sGetLong;
     private static Method sGetInt;
+    /**
+     * {@code Unsafe.getInt(long)} — reads at an absolute address. Distinct from
+     * {@link #sGetInt}, which takes an object plus a field offset: the ArtMethod array pointer is
+     * a raw address, so the object-taking form cannot be used on it.
+     */
+    private static Method sGetIntAtAddress;
     private static Method sGetObject;
     private static Method sPutLong;
     private static Method sPutObject;
@@ -146,7 +152,7 @@ public final class HiddenApiBypass {
             if (methods == 0L) {
                 return result;
             }
-            int count = getInt(methods);
+            int count = getIntAt(methods);
             // A plausible ArtMethod array holds a handful to a few thousand entries. A wildly
             // different number means the offsets no longer match this ART build.
             if (count <= 0 || count > 0x10000) {
@@ -256,6 +262,13 @@ public final class HiddenApiBypass {
         sObjectFieldOffset = unsafeClass.getMethod("objectFieldOffset", Field.class);
         sGetLong = unsafeClass.getMethod("getLong", Object.class, long.class);
         sGetInt = unsafeClass.getMethod("getInt", Object.class, long.class);
+        try {
+            sGetIntAtAddress = unsafeClass.getMethod("getInt", long.class);
+        } catch (NoSuchMethodException absent) {
+            // Older libcore only ships the object-taking form, which treats a null target as an
+            // absolute address. Keep the whole bypass usable instead of failing to initialise.
+            sGetIntAtAddress = null;
+        }
         sGetObject = unsafeClass.getMethod("getObject", Object.class, long.class);
         sPutLong = unsafeClass.getMethod("putLong", Object.class, long.class, long.class);
         sPutObject = unsafeClass.getMethod("putObject", Object.class, long.class, Object.class);
@@ -294,6 +307,13 @@ public final class HiddenApiBypass {
 
     private static int getInt(Object target, long offset) throws Exception {
         return (Integer) sGetInt.invoke(sUnsafe, target, offset);
+    }
+
+    private static int getIntAt(long address) throws Exception {
+        if (sGetIntAtAddress != null) {
+            return (Integer) sGetIntAtAddress.invoke(sUnsafe, address);
+        }
+        return getInt(null, address);
     }
 
     private static Object getObject(Object target, long offset) throws Exception {
@@ -345,12 +365,14 @@ public final class HiddenApiBypass {
         /** Mirrors {@code java.lang.Class} in its libcore declaration order. */
         static final class Class {
             private transient ClassLoader classLoader;
-            private transient Class<?> componentType;
+            // Fully qualified: bare `Class` inside this type is this mirror, not java.lang.Class,
+            // and a nested class cannot be given type parameters.
+            private transient java.lang.Class<?> componentType;
             private transient Object dexCache;
             private transient Object extData;
             private transient Object[] ifTable;
             private transient String name;
-            private transient Class<?> superClass;
+            private transient java.lang.Class<?> superClass;
             private transient Object vtable;
             private transient long iFields;
             private transient long methods;

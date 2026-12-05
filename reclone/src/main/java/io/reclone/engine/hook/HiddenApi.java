@@ -49,6 +49,9 @@ public final class HiddenApi {
 
     private static final String TAG = "ReCloneHiddenApi";
 
+    /** Whether the Unsafe path actually got as far as calling the exemption. */
+    private static volatile boolean sUnsafeAttempted;
+
     private static volatile Status sStatus;
 
     private HiddenApi() {
@@ -85,8 +88,15 @@ public final class HiddenApi {
             case PARTIAL:
                 return NativeCore.HIDDEN_API_PARTIAL;
             default:
-                return NativeCore.HIDDEN_API_UNAVAILABLE;
+                break;
         }
+        // "Never tried" has to stay distinct from "ART refused" (see AGENTS.md): when the native
+        // core is absent and the Unsafe path could not run either, reporting 2 would claim a
+        // refusal that never happened and send the next reader after the wrong cause.
+        if (!sUnsafeAttempted && NativeCore.hiddenApiStatus() == NativeCore.HIDDEN_API_SKIPPED) {
+            return NativeCore.HIDDEN_API_SKIPPED;
+        }
+        return NativeCore.HIDDEN_API_UNAVAILABLE;
     }
 
     /** Last known status, without attempting anything. */
@@ -102,6 +112,7 @@ public final class HiddenApi {
 
     /** Resets the cached status; used by tests and when a guest process re-bootstraps. */
     public static void reset() {
+        sUnsafeAttempted = false;
         sStatus = null;
     }
 
@@ -141,8 +152,10 @@ public final class HiddenApi {
     private static Status attemptUnsafe() {
         try {
             if (!HiddenApiBypass.isAvailable()) {
+                // Not an attempt: the mirrors did not match ART, so nothing was called.
                 return Status.UNAVAILABLE;
             }
+            sUnsafeAttempted = true;
             if (HiddenApiBypass.exempt(HiddenApiBypass.WILDCARD)) {
                 return Status.OK;
             }

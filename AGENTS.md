@@ -10,8 +10,13 @@
   `:app:assembleRelease`. There is deliberately no JVM unit-test job; runtime behavior is checked
   from the compiled APK's `RCL` logcat stream. Reports must never claim a local build succeeded.
 - Toolchain is fixed: AGP 8.7.3, Gradle 8.9, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
-  AGP 8.7+ is required: older AGP parses SDK XML only up to v3 while the newer command-line tools
-  that install the SDK write v4, which makes every CMake configure print CXX5304.
+- `CXX5304` ("only understands SDK XML versions up to 3 but ... version 4 was encountered") is a
+  **benign warning** printed by the CMake configure step. It does not fail the build and it is not
+  caused by our AGP version — it still appears on AGP 8.7.3. Do not "fix" it by bumping the
+  toolchain, and never treat it as the build failure when reading a CI log.
+- The workflow does **not** pin SDK packages. setup-android provides the command-line tools and
+  accepts the licenses; AGP installs the platform/build-tools/NDK/CMake that `build.gradle`
+  declares. Do not re-add a `packages:` list — it becomes a second source of truth that drifts.
 - **Kotlin block comments nest.** A glob in a comment — `docs/*.md`, `data/app/*`, `lib/*.so` — opens
   a *second* comment that needs its own `*/`, so one such line swallows the rest of the file and CI
   reports `Unclosed comment` plus a dozen unrelated `Unresolved reference`s. Never write `/` `*`

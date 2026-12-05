@@ -16,11 +16,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          # v3 requested the removed `tools` package and failed before Gradle ran.
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1'
+      # No `packages:` list on purpose. setup-android supplies the command-line tools and accepts
+      # the SDK licenses; AGP then installs exactly the platform, build-tools, NDK and CMake the
+      # build declares (compileSdk, ndkVersion, externalNativeBuild.cmake.version) through
+      # android.builder.sdkDownload. Pinning them here only creates a second source of truth that
+      # drifts from the Gradle files.
+      - uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v3
         with:
           cache-enabled: true
@@ -32,9 +33,13 @@ jobs:
         run: ./gradlew :app:assembleDebug
       - name: Verify debug APK signature
         run: |
+          set -euo pipefail
+          # AGP installed the build-tools, so resolve the newest instead of assuming a version.
+          apksigner=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "using $apksigner"
           for apk in app/build/outputs/apk/debug/*.apk; do
             echo "== $apk"
-            "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+            "$apksigner" verify --print-certs "$apk"
           done
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -52,10 +57,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1'
+      - uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v3
         with:
           cache-enabled: true
@@ -65,9 +67,12 @@ jobs:
         run: ./gradlew :app:assembleRelease
       - name: Verify release APK signature
         run: |
+          set -euo pipefail
+          apksigner=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "using $apksigner"
           for apk in app/build/outputs/apk/release/*.apk; do
             echo "== $apk"
-            "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+            "$apksigner" verify --print-certs "$apk"
           done
       - name: Upload release APK
         uses: actions/upload-artifact@v4
