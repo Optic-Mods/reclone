@@ -129,6 +129,8 @@
   `textOn`/`textOff` are null. All switches must set an explicit style with `showText=false`
   (enforced by `SettingsSwitchLayoutTest`).
 - Never auto-grant guest permissions to keep apps running: denials must stay denials.
+- `LaunchRewriter` gives the framework a guest `ActivityInfo`, so `LoadedApk` passes the guest package to system calls that validate it against the real (host) UID. `CallingPackageRewriter` in `ActivityManagerHook` must rewrite `callingPackage`/`callerPackage` to the host package; without it `getContentProvider` fails with "does not match caller's uid" and `registerReceiverWithFeature` with "not running in process".
+- A guest manifest with a network security config adds per-domain rules to a process that already carries the host's config. Android 14's `NetworkSecurityConfigProvider.handleNewApplication` then throws "Found multiple conflicting per-domain rules" when the cleartext defaults differ (e.g. guest target SDK 28 vs host 35). `GuestRuntime` clears `applicationInfo.networkSecurityConfigRes` so the host policy stays authoritative; do not restore the guest resource.
 - The engine is native-first: hidden-API exemption, libc storage isolation and `nativeLoad`
   redirection live in `reclone/src/main/cpp` (`libreclone.so`). Java cannot lift hidden-API policy
   (the runtime checks the caller's domain), so do not "simplify" `HiddenApi` back into a Java call.

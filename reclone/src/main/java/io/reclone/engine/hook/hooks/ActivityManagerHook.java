@@ -2,14 +2,17 @@ package io.reclone.engine.hook.hooks;
 
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.util.Log;
 
 import java.lang.reflect.Method;
 
+import io.reclone.engine.hook.CallingPackageRewriter;
 import io.reclone.engine.hook.ClassInvocationStub;
 import io.reclone.engine.hook.Hooks;
 import io.reclone.engine.hook.MethodHook;
 import io.reclone.engine.hook.QuietReflector;
+import io.reclone.engine.runtime.guest.GuestEnvironment;
 import io.reclone.engine.runtime.guest.GuestPermissionState;
 
 /**
@@ -31,6 +34,20 @@ public final class ActivityManagerHook extends ClassInvocationStub {
 
     public ActivityManagerHook() {
         super(NAME);
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        GuestEnvironment environment = GuestEnvironment.Holder.get();
+        if (environment != null
+                // Before Q the second argument of getContentProvider is the provider authority,
+                // not the calling package; there is no caller name to rewrite.
+                && (!"getContentProvider".equals(method.getName())
+                    || Build.VERSION.SDK_INT >= 29)) {
+            CallingPackageRewriter.rewrite(args, environment.packageName(),
+                    environment.hostPackageName(), method.getName());
+        }
+        return super.invoke(proxy, method, args);
     }
 
     @Override

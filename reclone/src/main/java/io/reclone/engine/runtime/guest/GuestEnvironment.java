@@ -20,6 +20,14 @@ public interface GuestEnvironment {
     /** Virtual package name the guest presents to itself. */
     String packageName();
 
+    /**
+     * Package that actually owns the process (and therefore its UID).
+     *
+     * <p>System services validate caller package names against the real UID, so hooks that pass a
+     * guest package to them must replace it with this value.
+     */
+    String hostPackageName();
+
     /** Classloader that resolves the guest APK's classes. */
     ClassLoader classLoader();
 

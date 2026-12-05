@@ -69,6 +69,7 @@ public final class GuestRuntime implements GuestEnvironment {
     private static volatile GuestRuntime sInstance;
 
     private final String packageName;
+    private final String hostPackageName;
     private final int userId;
     private final int slot;
     private final String apkPath;
@@ -90,7 +91,8 @@ public final class GuestRuntime implements GuestEnvironment {
     private volatile boolean ready;
 
     private GuestRuntime(String packageName,
-                         int userId,
+                          String hostPackageName,
+                          int userId,
                          int slot,
                          String apkPath,
                          File dataDir,
@@ -106,6 +108,7 @@ public final class GuestRuntime implements GuestEnvironment {
                          String launchActivityName,
                          GuestContext context) {
         this.packageName = packageName;
+        this.hostPackageName = hostPackageName;
         this.userId = userId;
         this.slot = slot;
         this.apkPath = apkPath;
@@ -168,6 +171,7 @@ public final class GuestRuntime implements GuestEnvironment {
             return null;
         }
         String packageName = payload.getStringExtra(GuestProcessContract.EXTRA_PACKAGE_NAME);
+        String hostPackageName = hostContext.getPackageName();
         String apkPath = payload.getStringExtra(GuestProcessContract.EXTRA_APK_PATH);
         int userId = payload.getIntExtra(GuestProcessContract.EXTRA_USER_ID, 0);
         int slot = payload.getIntExtra(GuestProcessContract.EXTRA_SLOT_INDEX, -1);
@@ -276,6 +280,15 @@ public final class GuestRuntime implements GuestEnvironment {
             }
 
             ApplicationInfo applicationInfo = archive.applicationInfo;
+            // The framework creates a second Application in this process when the guest activity
+            // starts and Android 14's NetworkSecurityConfigProvider.handleNewApplication() then
+            // compares its manifest config with the host's process-wide default. A guest config
+            // with per-domain rules plus a different cleartext default (for example a guest
+            // target SDK of 28 against the host's 35) throws "Found multiple conflicting
+            // per-domain rules" before the activity can be instantiated. A guest cannot own a
+            // process-wide network policy in the first place: drop its rules so the host default
+            // stays authoritative.
+            applicationInfo.networkSecurityConfigRes = 0;
             applicationInfo.sourceDir = apkPath;
             applicationInfo.publicSourceDir = apkPath;
             applicationInfo.dataDir = dataDir.getAbsolutePath();
@@ -305,7 +318,8 @@ public final class GuestRuntime implements GuestEnvironment {
             GuestContext guestContext = new GuestContext(hostContext, resources, packageName,
                     applicationInfo, classLoader, dataDir, externalDir);
 
-            GuestRuntime runtime = new GuestRuntime(packageName, userId, slot, apkPath, dataDir,
+            GuestRuntime runtime = new GuestRuntime(packageName, hostPackageName, userId, slot,
+                    apkPath, dataDir,
                     deviceProtectedDir, externalDir, splitApkPaths, splitNames, libDir,
                     classLoader, resources, Collections.unmodifiableMap(activities),
                     applicationInfo,
@@ -724,6 +738,11 @@ public final class GuestRuntime implements GuestEnvironment {
     @Override
     public String packageName() {
         return packageName;
+    }
+
+    @Override
+    public String hostPackageName() {
+        return hostPackageName;
     }
 
     @Override
