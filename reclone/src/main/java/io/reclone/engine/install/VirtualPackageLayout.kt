@@ -488,10 +488,11 @@ class VirtualPackageLayout(
          * Moves a whole `blackbox/` tree written by an earlier build into the current layout.
          *
          * The old root held every package, so this runs once for the tree rather than per app:
-         * `blackbox/system` -> `virtual/system`, `blackbox/data/app/*` -> `virtual/apps/*`,
-         * `blackbox/data/user/*` -> `virtual/users/*`, `blackbox/data/user_de/*` ->
-         * `virtual/users_de/*`, and the guest's external storage — which used to live inside the
-         * private root, invisible to the user — into the host's external directory.
+         * `blackbox/system` becomes `virtual/system`, every package directory under
+         * `blackbox/data/app` moves to `virtual/apps`, `blackbox/data/user` to `virtual/users`
+         * and `blackbox/data/user_de` to `virtual/users_de`. The guest's external storage — which
+         * used to live inside the private root, invisible to the user — moves into the host's
+         * external directory.
          *
          * Nothing is overwritten: an existing file in the new tree wins, and a legacy file is only
          * removed once its content is in place.
@@ -593,7 +594,7 @@ class VirtualPackageLayout(
 }
 
 /**
- * Contents of `data/app/<pkg>/package.conf`.
+ * Contents of `virtual/apps/<pkg>/manifest.conf` (older installs: `package.conf`).
  *
  * BlackBox stores a parcelled `BPackageSettings` there; ReClone only needs enough to re-open an
  * install after the process died, and a plain `key=value` file is readable from any process and

@@ -12,6 +12,10 @@
 - Toolchain is fixed: AGP 8.7.3, Gradle 8.9, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
   AGP 8.7+ is required: older AGP parses SDK XML only up to v3 while the newer command-line tools
   that install the SDK write v4, which makes every CMake configure print CXX5304.
+- **Kotlin block comments nest.** A glob in a comment — `docs/*.md`, `data/app/*`, `lib/*.so` — opens
+  a *second* comment that needs its own `*/`, so one such line swallows the rest of the file and CI
+  reports `Unclosed comment` plus a dozen unrelated `Unresolved reference`s. Never write `/` `*`
+  adjacently inside a KDoc or comment; `check_source_syntax` models the nesting and fails on it.
 
 ## Module layout
 

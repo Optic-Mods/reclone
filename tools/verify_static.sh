@@ -918,12 +918,19 @@ def scan(path, relative):
 
     A source file that was cut short or written twice (the build then fails with
     "Unclosed comment" / "Missing '}'" far from the real spot) is caught here instead.
+
+    Kotlin block comments **nest** (unlike C/Java), so a `/*` inside a KDoc — a glob such as
+    `docs/*.md` in a comment is enough — opens a second comment that needs its own `*/`.
+    That single rule turned one doc line into "Unclosed comment" plus a dozen missing symbols.
     """
+    # Kotlin nests block comments, C/Java do not.
+    nest = relative.endswith('.kt')
     text = open(path, encoding='utf-8').read()
     i = 0
     line = 1
     n = len(text)
     depth = 0
+    comment = 0
     state = 'code'
     opened_at = 0
     while i < n:
@@ -936,7 +943,7 @@ def scan(path, relative):
                 i = n if end < 0 else end
                 continue
             if text.startswith('/*', i):
-                state, opened_at = 'block', line
+                state, opened_at, comment = 'block', line, 1
                 i += 2
                 continue
             if char == '"':
@@ -967,9 +974,15 @@ def scan(path, relative):
                                     % (relative, line))
                     return
         elif state == 'block':
-            if text.startswith('*/', i):
-                state = 'code'
+            if nest and text.startswith('/*', i):
+                comment += 1
                 i += 2
+                continue
+            if text.startswith('*/', i):
+                comment -= 1
+                i += 2
+                if comment == 0:
+                    state = 'code'
                 continue
         elif state in ('str', 'raw'):
             if text.startswith('${', i) and state == 'str':
