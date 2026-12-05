@@ -1373,6 +1373,67 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'an override does not exist on Instrumentation'; fi
 }
 
+check_log_tags() {
+    printf '== Engine log tags\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+engine = os.path.join(root, 'reclone/src/main/java/io/reclone/engine')
+diagnostics = os.path.join(engine, 'diagnostics')
+
+poller_path = os.path.join(diagnostics, 'LogcatPoller.java')
+filter_path = os.path.join(diagnostics, 'TagFilter.java')
+poller = open(poller_path, encoding='utf-8').read() if os.path.exists(poller_path) else ''
+tag_filter = open(filter_path, encoding='utf-8').read() if os.path.exists(filter_path) else ''
+
+if not poller:
+    problems.append('cannot read LogcatPoller.java')
+
+# A duplicated array is a compile error, and it happened once already.
+declarations = len(re.findall(r'public static final String\[\] ENGINE_TAGS', poller))
+if declarations != 1:
+    problems.append('LogcatPoller declares ENGINE_TAGS %d times, expected 1' % declarations)
+
+block = re.search(r'ENGINE_TAGS\s*=\s*\{(.*?)\}', poller, re.S)
+declared = set(re.findall(r'"([^"]+)"', block.group(1))) if block else set()
+
+# An engine class writing with the platform logger produces a tag the engine channel never sees.
+# If the tag is not listed, logcat is never asked for it and the Debug tab silently loses the line,
+# which reads as "that code never ran".
+for dirpath, _dirnames, filenames in os.walk(engine):
+    if os.path.abspath(dirpath) == os.path.abspath(diagnostics):
+        continue
+    for name in filenames:
+        if not name.endswith(('.java', '.kt')):
+            continue
+        path = os.path.join(dirpath, name)
+        text = open(path, encoding='utf-8', errors='replace').read()
+        if 'android.util.Log' not in text:
+            continue
+        for tag in re.findall(r'TAG\s*=\s*"([^"]+)"', text):
+            if tag not in declared:
+                problems.append('%s logs via android.util.Log under tag %s, missing from '
+                                'LogcatPoller.ENGINE_TAGS' % (os.path.relpath(path, root), tag))
+
+# A listed tag only works when all three places use the list.
+if poller.count('ENGINE_TAGS') < 2:
+    problems.append('LogcatPoller declares ENGINE_TAGS but never asks logcat for it')
+if 'ENGINE_TAGS' not in tag_filter:
+    problems.append('TagFilter ignores ENGINE_TAGS, so ingest drops those lines again')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      every engine log tag is requested by logcat and kept by ingest')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'an engine log tag is not captured'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1391,6 +1452,7 @@ check_guest_application
 check_hidden_api
 check_guest_lifecycle
 check_instrumentation_overrides
+check_log_tags
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
