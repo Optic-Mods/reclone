@@ -530,6 +530,35 @@ if not problems:
         if 'JNIEXPORT' in text and name != 'JniBridge.cpp':
             problems.append('%s exports JNI symbols; keep JNI entry points in JniBridge.cpp' % name)
 
+    # Symbol resolution must stay on Bcore's path. DobbySymbolResolver used to hand back an
+    # address that crashed the guest with SEGV_MAPERR on its first call.
+    hook = open(os.path.join(cpp_dir, 'HookEngine.cpp'), encoding='utf-8').read()
+    if 'DobbySymbolResolver' in hook:
+        problems.append('HookEngine.cpp still uses DobbySymbolResolver')
+    if 'SandHook::ElfImg' not in hook or 'getSymbAddress' not in hook:
+        problems.append('HookEngine.cpp does not resolve libart symbols through SandHook ElfImg')
+    if 'xdl_sym' not in hook:
+        problems.append('HookEngine.cpp does not use xdl for loaded-library symbols')
+
+    vendored = [
+        'third_party/sandhook/elf_util.h',
+        'third_party/sandhook/elf_util.cpp',
+        'third_party/xdl/xdl.h',
+        'third_party/xdl/xdl.c',
+        'third_party/xdl/xdl_iterate.c',
+        'third_party/xdl/xdl_linker.c',
+        'third_party/xdl/xdl_lzma.c',
+        'third_party/xdl/xdl_util.c',
+    ]
+    for rel in vendored:
+        if not os.path.isfile(os.path.join(cpp_dir, rel)):
+            problems.append('vendored Bcore source %s is missing' % rel)
+    for rel in vendored[1:]:
+        if rel not in cmake:
+            problems.append('CMakeLists.txt does not compile %s' % rel)
+    if re.search(r'target_link_libraries\([^)]*\bz\b', cmake, re.DOTALL) is None:
+        problems.append('CMakeLists.txt does not link z for vendored xdl')
+
 for problem in problems:
     print('FAIL  ' + problem)
 print('      %d native checks' % (6 if not problems else 6))

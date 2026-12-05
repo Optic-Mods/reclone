@@ -3,22 +3,19 @@
 namespace reclone {
 
 /**
- * Resolves a symbol inside an already-loaded shared object.
- *
- * The library is opened with RTLD_NOLOAD first so that a typo cannot accidentally pull a new
- * library into the process; the handle is intentionally never closed because the returned
- * address must stay valid for the lifetime of the process.
+ * Resolves a symbol inside an already-loaded shared object through xdl, the mechanism Bcore uses
+ * for libc and libandroid_runtime. Falls back to dlopen(RTLD_NOLOAD)/dlsym for libraries xdl
+ * cannot open; RTLD_NOLOAD keeps a typo from pulling a new copy into the process.
  *
  * @return the symbol address, or nullptr when the library or symbol is unavailable.
  */
 void *findSymbol(const char *libraryName, const char *symbolName);
 
 /**
- * Resolves a symbol by parsing the library's ELF image, falling back to {@link #findSymbol}.
- *
- * <p>This is required for {@code libart.so}: it lives in a non-public linker namespace, so
- * {@code dlopen}/{@code dlsym} cannot reach it from an app process and return null even though
- * the library is mapped. Anything resolved through Dobby's ELF resolver works regardless.
+ * Resolves a symbol by parsing the library's ELF image with SandHook's ElfImg — the exact
+ * mechanism Bcore uses. This is required for {@code libart.so}: it lives in a non-public linker
+ * namespace, so dlopen/dlsym cannot reach it from an app process even though it is mapped.
+ * Dobby is deliberately not used for resolution here; it remains the inline-hook backend only.
  */
 void *findElfSymbol(const char *libraryName, const char *symbolName);
 

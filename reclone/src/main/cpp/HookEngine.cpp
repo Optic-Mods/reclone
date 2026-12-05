@@ -2,11 +2,14 @@
 
 #include <dlfcn.h>
 
+#include <cstring>
 #include <mutex>
 #include <vector>
 
 #include "Log.h"
 #include "dobby.h"
+#include "third_party/sandhook/elf_util.h"
+#include "third_party/xdl/xdl.h"
 
 namespace reclone {
 namespace {
@@ -26,9 +29,21 @@ void *findSymbol(const char *libraryName, const char *symbolName) {
         return nullptr;
     }
 
-    // RTLD_NOLOAD: only look at libraries that are already mapped into this process. Loading a
-    // new copy would give us a symbol in the wrong address space for hooking purposes.
-    void *handle = dlopen(libraryName, RTLD_NOW | RTLD_NOLOAD);
+    // Bcore resolves symbols in already-loaded libraries through xdl, which can see libraries in
+    // namespaces the linker hides from dlsym. XDL_DEFAULT does not force a load.
+    void *handle = xdl_open(libraryName, XDL_DEFAULT);
+    if (handle != nullptr) {
+        void *symbol = xdl_sym(handle, symbolName, nullptr);
+        xdl_close(handle);
+        if (symbol != nullptr) {
+            LOGD("findSymbol: %s at %p in %s (xdl)", symbolName, symbol, libraryName);
+            return symbol;
+        }
+    }
+
+    // Fallback for libraries xdl cannot open. RTLD_NOLOAD keeps a typo from pulling a new copy
+    // into the process; the address must belong to the mapping we are already running.
+    handle = dlopen(libraryName, RTLD_NOW | RTLD_NOLOAD);
     if (handle == nullptr) {
         handle = dlopen(libraryName, RTLD_NOW);
         if (handle == nullptr) {
@@ -48,16 +63,35 @@ void *findElfSymbol(const char *libraryName, const char *symbolName) {
     if (libraryName == nullptr || symbolName == nullptr) {
         return nullptr;
     }
-    // Parse the ELF image on disk rather than asking the linker. libart.so is not reachable
-    // through dlopen()/dlsym() from an app namespace, which is why every libart lookup used to
-    // fail silently and both the hidden-API lift and the nativeLoad redirect declined. This is
-    // the same approach BlackBox takes with SandHook's ElfImg.
-    void *symbol = DobbySymbolResolver(libraryName, symbolName);
-    if (symbol != nullptr) {
-        LOGD("findElfSymbol: %s at %p in %s", symbolName, symbol, libraryName);
-        return symbol;
+    // Breadcrumb before touching the ELF parser: a native crash during resolution otherwise
+    // leaves no trace after the log sink line in the Debug tab.
+    LOGD("findElfSymbol: resolving %s in %s", symbolName, libraryName);
+
+    // Exact Bcore mechanism: SandHook's ElfImg reads /proc/self/maps for the module base and
+    // parses the on-disk ELF with an explicit load bias. This replaces DobbySymbolResolver,
+    // whose address could not be trusted and crashed the guest on first use.
+    SandHook::ElfImg image(libraryName);
+    if (!image.isValid()) {
+        LOGW("findElfSymbol: %s is not mapped", libraryName);
+        // libart must only ever come from ElfImg; every other library may fall back to xdl.
+        if (strcmp(libraryName, "libart.so") != 0) {
+            return findSymbol(libraryName, symbolName);
+        }
+        return nullptr;
     }
-    return findSymbol(libraryName, symbolName);
+
+    ElfW(Addr) address = image.getSymbAddress(symbolName);
+    if (address == 0) {
+        LOGD("findElfSymbol: %s not found in %s", symbolName, libraryName);
+        if (strcmp(libraryName, "libart.so") != 0) {
+            return findSymbol(libraryName, symbolName);
+        }
+        return nullptr;
+    }
+
+    void *symbol = reinterpret_cast<void *>(address);
+    LOGD("findElfSymbol: %s at %p in %s", symbolName, symbol, libraryName);
+    return symbol;
 }
 
 void *findGlobalSymbol(const char *symbolName) {

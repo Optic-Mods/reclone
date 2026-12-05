@@ -136,10 +136,18 @@
   move it into `JNI_OnLoad`: that runs inside `System.loadLibrary` during `NativeCore`'s static
   initializer, and calling ART's `setHiddenApiExemptions` re-entrantly from there deadlocks — the
   guest logs "bootstrap requested" and then nothing, and the launch times out.
-- Resolve `libart.so` symbols with `findElfSymbol` (Dobby's ELF parser), **never** `findSymbol`:
-  `libart.so` sits in a non-public linker namespace, so `dlopen`/`dlsym` return null even though it
-  is mapped. That one mistake made both the hidden-API lift and `nativeLoad` silently decline
-  (`hiddenApi=UNAVAILABLE`, `nativeLoad=false`) while `libc` hooks still worked.
+- The hidden-API lift tries the JNI path first and resolves the ART entry point only as a fallback;
+  `HiddenApi.cpp` logs a breadcrumb before each step. A guest that dies right after "native log sink
+  attached" was crashing in that first native call, and without breadcrumbs the Debug tab could not
+  say where. `dladdr` must confirm a resolved symbol really lies in `libart.so` before it is called.
+- Symbol resolution is Bcore's, not Dobby's: `findElfSymbol` uses the vendored SandHook `ElfImg`
+  (`third_party/sandhook`) for `libart.so`, and `findSymbol` uses vendored `xdl` (`third_party/xdl`)
+  for already-loaded libraries. Bcore ships no `xhook` — `xdl` is the same hexhacking family.
+  Dobby is **only** the inline-hook backend: `DobbySymbolResolver` is banned because it returned an
+  untrusted address and crashed the guest with `SEGV_MAPERR`. `libart.so` must never fall back to
+  `dlopen`/`dlsym`: it sits in a non-public linker namespace, so those return null even though it
+  is mapped. That mistake used to make the hidden-API lift and `nativeLoad` silently decline while
+  `libc` hooks still worked.
 - Dobby is vendored as prebuilt static libs for `arm64-v8a` and `armeabi-v7a` only. `abiFilters`
   and `third_party/dobby` must stay in sync (`tools/verify_static.sh` enforces it); adding an ABI
   requires a Dobby build for it.

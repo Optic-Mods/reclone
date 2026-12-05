@@ -9,7 +9,7 @@ Three requirements cannot be met from Java:
 
 | Requirement | Why Java is not enough | Where it lives |
 | --- | --- | --- |
-| Hidden-API exemption | ART evaluates hidden-API policy against the **caller's domain**. A Java caller is always in the "application" domain, so `VMRuntime.setHiddenApiExemptions` is refused or ignored. Called from JNI, the platform entry point is reachable and the exemption applies process-wide. It must run from a normal JNI call as the first step of `GuestRuntime.bootstrap` — **not** from `JNI_OnLoad`, which deadlocks inside ART. | `src/main/cpp/HiddenApi.cpp`, `src/main/cpp/JniBridge.cpp` |
+| Hidden-API exemption | ART evaluates hidden-API policy against the **caller's domain**. A Java caller is always in the "application" domain, so `VMRuntime.setHiddenApiExemptions` is refused or ignored. Called from JNI, the platform entry point is reachable and the exemption applies process-wide. It must run from a normal JNI call as the first step of `GuestRuntime.bootstrap` — **not** from `JNI_OnLoad`, which deadlocks inside ART. The JNI invocation is tried before resolving a release-specific ART symbol; breadcrumbs in `HiddenApi.cpp` identify which step a native crash occurred in. The ART symbol is found with Bcore's vendored SandHook `ElfImg`, never `DobbySymbolResolver`. | `src/main/cpp/HiddenApi.cpp`, `src/main/cpp/JniBridge.cpp`, `src/main/cpp/third_party/sandhook/` |
 | Storage isolation | `java.io`, SQLite, `SharedPreferences`, native `fopen` and every NDK library funnel through libc. Patching only the Java layer leaves native consumers unisolated. | `src/main/cpp/IOUniformer.cpp` |
 | Guest native libraries | A virtual APK's `.so` files load only if `Runtime.nativeLoad` is pointed at that package's extracted `lib/<abi>` directory. | `src/main/cpp/NativeLoadHook.cpp` |
 
@@ -19,6 +19,13 @@ and the engine keeps running in a degraded, clearly reported mode instead of cra
 
 `libreclone.so` is loaded through `NativeCore.load()`, which catches every failure. If the library
 is missing or a hook cannot be installed, the process still starts.
+
+Symbol resolution mirrors Bcore exactly: `SandHook::ElfImg` (vendored under
+`third_party/sandhook`) parses `/proc/self/maps` and the on-disk ELF for `libart.so`, while `xdl`
+(vendored under `third_party/xdl`) resolves symbols in already-loaded libraries such as libc.
+Bcore has no `xhook`; `xdl` is from the same hexhacking family. Dobby remains only the inline-hook
+backend — using `DobbySymbolResolver` for an address that was later called crashed the guest with
+`SEGV_MAPERR`.
 
 ## Launch sequence
 

@@ -24,6 +24,11 @@ set_target_properties(dobby PROPERTIES
     IMPORTED_LOCATION "${DOBBY_LIB}"
     INTERFACE_INCLUDE_DIRECTORIES "${DOBBY_ROOT}")
 
+# SandHook ElfImg and xdl are vendored from NewBlackbox/Bcore. ElfImg resolves libart.so symbols;
+# xdl resolves symbols in already-loaded libraries. Dobby stays hooks-only (see AGENTS.md).
+set(SANDHOOK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sandhook")
+set(XDL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/xdl")
+
 add_library(reclone SHARED
     JniBridge.cpp
     HiddenApi.cpp
@@ -32,25 +37,35 @@ add_library(reclone SHARED
     NativeLoadHook.cpp
     ActivityThreadFallback.cpp
     NativeLog.cpp
+    third_party/sandhook/elf_util.cpp
+    third_party/xdl/xdl.c
+    third_party/xdl/xdl_iterate.c
+    third_party/xdl/xdl_linker.c
+    third_party/xdl/xdl_lzma.c
+    third_party/xdl/xdl_util.c
 )
 
 target_include_directories(reclone PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${DOBBY_ROOT}")
+    "${DOBBY_ROOT}"
+    "${SANDHOOK_ROOT}"
+    "${XDL_ROOT}")
 
 # Hidden visibility: only the JNI entry points are exported. No exceptions across the JNI
 # boundary, no RTTI (keeps the .so small and avoids unwinding across Dobby trampolines).
+# The last two are C++-only: xdl is plain C, where Clang would only warn about unused flags.
 target_compile_options(reclone PRIVATE
     -fvisibility=hidden
-    -fno-exceptions
-    -fno-rtti
     -O2
     -Wall
     -Wextra
-    -Wno-unused-parameter)
+    -Wno-unused-parameter
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 
 target_link_libraries(reclone
     dobby
     log
     android
-    dl)
+    dl
+    z)

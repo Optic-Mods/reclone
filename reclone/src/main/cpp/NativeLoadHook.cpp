@@ -89,6 +89,7 @@ int installNativeLoadHook(const char *guestLibDir) {
 
     void *target = nullptr;
     for (int i = 0; kCandidates[i] != nullptr && target == nullptr; ++i) {
+        // findElfSymbol now uses SandHook's ElfImg (Bcore's mechanism), never Dobby's resolver.
         target = findElfSymbol("libart.so", kCandidates[i]);
         if (target == nullptr) {
             target = findGlobalSymbol(kCandidates[i]);
