@@ -63,7 +63,15 @@ sealed class InstallSource {
      */
     data class ApkUri(
         val uri: String,
-        val splitUris: List<String> = emptyList()
+        val splitUris: List<String> = emptyList(),
+        /**
+         * The OBB expansion of this app (`main.<version>.<pkg>.obb`), when it ships one.
+         *
+         * An app whose data lives in an expansion file looks installed but dies on the first
+         * screen without it, so it is installed into the guest's `Android/obb` subtree instead of
+         * being dropped.
+         */
+        val obbUri: String? = null
     ) : InstallSource()
 }
 

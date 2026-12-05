@@ -22,6 +22,13 @@ interface VirtualEngine {
 
     fun apps(userId: Int = 0): List<VirtualAppInfo>
 
+    /**
+     * Virtual users that exist on this device: every user with at least one installed app, plus
+     * user 0. The UI renders its user switcher from this, so it never offers an empty user that
+     * has nothing installed and never hides a user that does.
+     */
+    fun users(): List<Int> = listOf(0)
+
     fun find(packageName: String, userId: Int = 0): VirtualAppInfo?
 
     fun install(source: InstallSource, userId: Int = 0): InstallResult

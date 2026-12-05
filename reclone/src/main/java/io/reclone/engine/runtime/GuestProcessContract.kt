@@ -34,7 +34,7 @@ object GuestProcessContract {
     const val EXTRA_SPLIT_APKS = "io.reclone.engine.extra.SPLIT_APKS"
     const val EXTRA_SPLIT_NAMES = "io.reclone.engine.extra.SPLIT_NAMES"
 
-    /** `ApplicationInfo.dataDir` for the guest (`blackbox/data/user/<uid>/<pkg>`). */
+    /** `ApplicationInfo.dataDir` for the guest (`virtual/users/<uid>/<pkg>`). */
     const val EXTRA_DATA_DIR = "io.reclone.engine.extra.DATA_DIR"
 
     /** The guest's mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory. */
