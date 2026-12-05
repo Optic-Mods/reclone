@@ -19,7 +19,14 @@ import java.net.URLEncoder
  *   data/app/<pkg>/package.conf      BPackageSettings -> getPackageConf
  *   data/user/<uid>/<pkg>/{files,cache,databases,lib}
  *   data/user_de/<uid>/<pkg>
- *   external/<uid>/<pkg>             maps the app's Android/data + Android/obb dirs
+ * ```
+ *
+ * External storage is not inside this private tree: it lives in the host's app-specific external
+ * directory, one subtree per virtual user, so a guest's "external" files are real external files:
+ *
+ * ```
+ * /storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>      Android/data/<pkg>
+ * /storage/emulated/0/Android/data/<host>/virtual/<uid>/obb/<pkg>  Android/obb/<pkg>
  * ```
  *
  * The app directory is shared by every virtual user (as in BlackBox) while the data directories
@@ -27,7 +34,19 @@ import java.net.URLEncoder
  *
  * Pure path/IO logic (no Android types) so it can be unit tested on the JVM.
  */
-class VirtualPackageLayout(root: File, val userId: Int, val packageName: String) {
+class VirtualPackageLayout(
+    private val root: File,
+    /**
+     * The host's app-specific external directory, i.e. `/storage/emulated/0/Android/data/<host>`.
+     *
+     * Virtual external storage lives inside it rather than in the host's private data dir, so the
+     * guest's "external" storage is real external storage: visible in a file manager, shared with
+     * the host's own `getExternalFilesDir`, and reachable without any storage permission.
+     */
+    val externalRoot: File,
+    val userId: Int,
+    val packageName: String
+) {
 
     /** `blackbox/system` — engine-wide state files. */
     val systemDir: File = File(root, SYSTEM_DIR)
@@ -67,8 +86,19 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
     val deDataDir: File = File(File(userBase(root, DE_USER_DIR), userId.toString()),
         requireSafeName(packageName))
 
-    /** Maps `/storage/emulated/0/Android/{data,obb}/<pkg>` for the guest. */
-    val externalDir: File = File(File(root, EXTERNAL_DIR), "$userId/$packageName")
+    /**
+     * Maps `/storage/emulated/0/Android/data/<pkg>` for the guest:
+     * `<external>/Android/data/<host>/virtual/<uid>/<pkg>`.
+     */
+    val externalDir: File = externalDirFor(externalRoot, userId, packageName)
+
+    /**
+     * Maps `/storage/emulated/0/Android/obb/<pkg>` for the guest.
+     *
+     * Kept apart from [externalDir] like the real layout: apps that ship an OBB expansion find it
+     * where they look for it, and a data wipe of one does not take the other with it.
+     */
+    val externalObbDir: File = externalObbDirFor(externalRoot, userId, packageName)
 
     /** Created before the APK is copied so a half-written install is never loadable. */
     fun directories(): List<File> = listOf(
@@ -82,7 +112,8 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
         databasesDir,
         dataLibDir,
         deDataDir,
-        externalDir
+        externalDir,
+        externalObbDir
     )
 
     /** The split APK file a split name is stored under. */
@@ -103,14 +134,51 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
 
     fun isInstalled(): Boolean = apkFile.isFile && apkFile.length() > 0L
 
+    /** Removes the APK copy and every virtual user's data for this package. */
     fun deleteRecursively(): Boolean {
         var ok = true
-        for (directory in listOf(appDir, dataDir, deDataDir, externalDir)) {
+        for (directory in listOf(appDir, dataDir, deDataDir, externalDir, externalObbDir)) {
             if (directory.exists() && !directory.deleteRecursively()) {
                 ok = false
             }
         }
         return ok
+    }
+
+    /**
+     * Removes only this virtual user's data.
+     *
+     * The APK copy in `data/app/<pkg>` is shared by every virtual user, so it is deleted only once
+     * the last user of this package is gone. Deleting it unconditionally would mean that
+     * uninstalling an app for one user breaks it for all the others.
+     */
+    fun deleteForUser(): Boolean {
+        var ok = true
+        for (directory in listOf(dataDir, deDataDir, externalDir, externalObbDir)) {
+            if (directory.exists() && !directory.deleteRecursively()) {
+                ok = false
+            }
+        }
+        if (!anotherUserHasPackage() && appDir.exists() && !appDir.deleteRecursively()) {
+            ok = false
+        }
+        return ok
+    }
+
+    /** True when a virtual user other than [userId] still has data or external storage here. */
+    private fun anotherUserHasPackage(): Boolean {
+        val userRoots = listOf(File(File(root, DATA_DIR), USER_DIR), File(externalRoot, VIRTUAL_DIR))
+        for (userRoot in userRoots) {
+            for (user in userRoot.listFiles() ?: continue) {
+                if (!user.isDirectory || user.name == userId.toString()) {
+                    continue
+                }
+                if (File(user, packageName).exists() || File(File(user, OBB_DIR), packageName).exists()) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /**
@@ -147,6 +215,9 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
         move(File(legacy, "databases"), databasesDir)
         move(File(legacy, "split"), splitsDir)
         move(File(legacy, PACKAGE_CONF), packageConf)
+        // External storage used to live in `<root>/external/<uid>/<pkg>`; move it into the host's
+        // app-specific external directory so an app keeps its downloads and caches.
+        move(File(File(root, EXTERNAL_DIR), "$userId/$packageName"), externalDir)
         val installed = isInstalled()
         if (installed) {
             // Only drop the old tree once the new one is usable. If the base APK was missing, the
@@ -205,7 +276,14 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
         const val APP_DIR = "app"
         const val USER_DIR = "user"
         const val DE_USER_DIR = "user_de"
+        /** Legacy location of external storage inside the private root; migrated on first use. */
         const val EXTERNAL_DIR = "external"
+
+        /** `<external>/Android/data/<host>/virtual` — the virtual external storage root. */
+        const val VIRTUAL_DIR = "virtual"
+
+        /** `<external>/.../virtual/<uid>/obb/<pkg>` — the guest's `Android/obb` mapping. */
+        const val OBB_DIR = "obb"
         const val LIB_DIR = "lib"
         const val SPLIT_DIR = "split"
         const val BASE_APK = "base.apk"
@@ -254,12 +332,21 @@ class VirtualPackageLayout(root: File, val userId: Int, val packageName: String)
             return File(File(File(root, DATA_DIR), DE_USER_DIR), "$userId/$packageName")
         }
 
-        /** The mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory for this install. */
+        /**
+         * The mapped `/storage/emulated/0/Android/data/<pkg>` directory for one virtual user:
+         * `<externalRoot>/virtual/<uid>/<pkg>`.
+         *
+         * [externalRoot] is the host's app-specific external dir, which only a `Context` can
+         * resolve — see `VirtualStorage.hostExternalRoot`.
+         */
         @JvmStatic
-        fun externalDirFor(apkFile: File, userId: Int, packageName: String): File? {
-            val root = rootOf(apkFile, packageName) ?: return null
-            return File(File(root, EXTERNAL_DIR), "$userId/$packageName")
-        }
+        fun externalDirFor(externalRoot: File, userId: Int, packageName: String): File =
+            File(File(externalRoot, VIRTUAL_DIR), "$userId/$packageName")
+
+        /** The mapped `/storage/emulated/0/Android/obb/<pkg>` directory for one virtual user. */
+        @JvmStatic
+        fun externalObbDirFor(externalRoot: File, userId: Int, packageName: String): File =
+            File(File(externalRoot, VIRTUAL_DIR), "$userId/$OBB_DIR/$packageName")
 
         /**
          * `<root>` of `<root>/data/app/<pkg>/base.apk`, or `null` for any other shape.

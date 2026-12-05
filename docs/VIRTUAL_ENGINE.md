@@ -62,7 +62,8 @@ blank window.
 | `/data/data/<pkg>`, `/data/user/<uid>/<pkg>` | `blackbox/data/user/<uid>/<pkg>` |
 | `/data/user_de/<uid>/<pkg>` | `blackbox/data/user_de/<uid>/<pkg>` |
 | `/data/app/<pkg>` | `blackbox/data/app/<pkg>` (base APK, splits and `lib/`) |
-| `/storage/emulated/0/Android/{data,obb}/<pkg>` | `blackbox/external/<uid>/<pkg>` |
+| `/storage/emulated/0/Android/data/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>` |
+| `/storage/emulated/0/Android/obb/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/obb/<pkg>` |
 
 The on-disk shape is BlackBox's (`core/env/BEnvironment.java`), not an engine-specific one:
 `data/app/<pkg>` holds `base.apk`, `split/<splitName>.apk`, `lib/*.so` and `package.conf`; the data

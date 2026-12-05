@@ -5,6 +5,7 @@ import io.reclone.engine.api.LaunchSessionInfo
 import io.reclone.engine.api.LaunchStage
 import io.reclone.engine.api.VirtualAppInfo
 import io.reclone.engine.diagnostics.Log
+import io.reclone.engine.install.VirtualStorage
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestProcessInfo
 import io.reclone.engine.process.ProcessAllocator
@@ -68,7 +69,8 @@ class LaunchCoordinator(
             app,
             slot = -1,
             processName = "",
-            grantedPermissions = grantedFor(app)
+            grantedPermissions = grantedFor(app),
+            externalRoot = VirtualStorage.hostExternalRoot(context)
         )
         val slot = allocator.allocate(packageName, userId, spec)
         if (slot == null) {

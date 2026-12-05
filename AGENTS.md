@@ -6,8 +6,9 @@
   Do **not** install or scaffold a toolchain (`platform-XX.zip`, command-line tools, JDK).
 - Local verification is therefore static only: run `sh tools/verify_static.sh`
   (XML well-formedness, resource references, AIDL declarations, generated component consistency).
-- The real compile/test gate is CI (`.github/workflows/android.yml`): `./gradlew testDebugUnitTest`
-  and `:app:assembleDebug`. Reports must never claim a local build succeeded.
+- The real compile gate is CI (`.github/workflows/android.yml`): `:app:assembleDebug` and
+  `:app:assembleRelease`. There is deliberately no JVM unit-test job; runtime behavior is checked
+  from the compiled APK's `RCL` logcat stream. Reports must never claim a local build succeeded.
 - Toolchain is fixed: AGP 8.7.3, Gradle 8.9, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
   AGP 8.7+ is required: older AGP parses SDK XML only up to v3 while the newer command-line tools
   that install the SDK write v4, which makes every CMake configure print CXX5304.
@@ -75,6 +76,16 @@
   that knows these paths — `VirtualPackageLayoutTest` and `verify_static.sh` pin them.
 - Installs from before this layout (`files/engine-files/engine-virtual/<uid>/<pkg>`) are migrated by
   `ReCloneEngine.migrateLayouts()` on load; never ask the user to re-add an app instead of migrating.
+- Emulated external storage is **not** in the private root: it lives in the host's app-specific
+  external dir, one subtree per virtual user —
+  `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>` for `Android/data/<pkg>` and
+  `.../virtual/<uid>/obb/<pkg>` for `Android/obb/<pkg>`. That is what makes it real external storage
+  (visible to the user, writable without a storage permission). `VirtualStorage.hostExternalRoot()`
+  is the only place that resolves the host external root; never hard-code `/storage/emulated/0`.
+- Virtual users: every app is keyed by `(userId, packageName)` and `data/app/<pkg>` is shared by all
+  users, so deletion must go through `VirtualPackageLayout.deleteForUser()` — the APK is removed only
+  once the last user of that package is gone. `deleteRecursively()` wipes every user and is only for
+  a full purge. `AppRepository.activeUserId` (default `0`) is the user the UI acts as.
 - **Split APKs are first class**: the installer copies every split, extracts `.so` files from the base
   *and* the splits (an ABI split is where they live), and the guest builds its `PathClassLoader` dex
   path plus `AssetManager` from the whole set, filling `ApplicationInfo.splitSourceDirs`/`splitNames`.

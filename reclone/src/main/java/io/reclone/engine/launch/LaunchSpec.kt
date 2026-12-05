@@ -2,6 +2,7 @@ package io.reclone.engine.launch
 
 import io.reclone.engine.api.VirtualAppInfo
 import io.reclone.engine.install.VirtualPackageLayout
+import java.io.File
 
 /**
  * Everything the guest process needs for one launch, carried through the process allocator.
@@ -37,7 +38,13 @@ data class LaunchSpec(
     val splitNames: List<String> = emptyList(),
     /** `<root>/data/user/<uid>/<pkg>`; the guest's `ApplicationInfo.dataDir`. */
     val dataDir: String = "",
-    /** The mapped `/storage/emulated/0/Android/{data,obb}/<pkg>` directory. */
+    /**
+     * The guest's mapped `Android/data/<pkg>` directory:
+     * `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>`.
+     *
+     * Empty when the host could not resolve its external directory; the guest then derives the
+     * same path from its own `Context`, so a launch is never blocked by it.
+     */
     val externalDir: String = "",
     val processName: String
 ) {
@@ -50,9 +57,11 @@ data class LaunchSpec(
             app: VirtualAppInfo,
             slot: Int,
             processName: String,
-            grantedPermissions: List<String> = emptyList()
+            grantedPermissions: List<String> = emptyList(),
+            /** The host's app-specific external dir; see `VirtualStorage.hostExternalRoot`. */
+            externalRoot: File? = null
         ): LaunchSpec {
-            val apk = java.io.File(app.virtualApkPath)
+            val apk = File(app.virtualApkPath)
             return LaunchSpec(
                 sessionId = session.id,
                 packageName = app.packageName,
@@ -70,7 +79,10 @@ data class LaunchSpec(
                 // whose record was migrated) still resolves to the right data directory.
                 dataDir = VirtualPackageLayout.dataDirFor(apk, app.userId, app.packageName)
                     ?.absolutePath.orEmpty(),
-                externalDir = VirtualPackageLayout.externalDirFor(apk, app.userId, app.packageName)
+                // Virtual external storage lives in the host's external dir, so it cannot be
+                // derived from the APK path alone; without it the guest resolves it itself.
+                externalDir = externalRoot
+                    ?.let { VirtualPackageLayout.externalDirFor(it, app.userId, app.packageName) }
                     ?.absolutePath.orEmpty(),
                 processName = processName
             )

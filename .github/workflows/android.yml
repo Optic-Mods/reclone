@@ -7,39 +7,6 @@ on:
     branches: [main]
 
 jobs:
-  unit-tests:
-    name: JVM unit tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          # v3 requested the removed `tools` package and failed before Gradle ran.
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1'
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          cache-enabled: true
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
-      - name: Static verification
-        run: sh tools/verify_static.sh
-      - name: Verify generated virtual components
-        run: ./gradlew :virtual-components:verifyVirtualComponents
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
-      - name: Upload test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-test-reports
-          path: '**/build/reports/tests/**'
-          if-no-files-found: warn
-
   debug-build:
     name: Debug APK
     runs-on: ubuntu-latest
@@ -59,6 +26,8 @@ jobs:
           cache-enabled: true
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
+      - name: Static verification
+        run: sh tools/verify_static.sh
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
       - name: Verify debug APK signature

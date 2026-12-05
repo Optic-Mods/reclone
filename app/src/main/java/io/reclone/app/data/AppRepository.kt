@@ -13,25 +13,40 @@ import io.reclone.engine.api.VirtualEngine
 /**
  * The only application-side wrapper around [VirtualEngine].
  * Activities and fragments never touch engine internals directly.
+ *
+ * Every call carries a virtual user id, because one device can host several independent virtual
+ * users (a work profile, a second account, a sandbox for a risky app). [activeUserId] is the user
+ * the UI currently acts as; passing an explicit id still works for anything that needs to address
+ * another user, and nothing here assumes user 0 any more.
  */
 class AppRepository(private val engine: VirtualEngine) {
-    fun apps(userId: Int = 0): List<VirtualAppInfo> = engine.apps(userId)
 
-    fun installHostApp(packageName: String, userId: Int = 0): InstallResult =
+    /**
+     * The virtual user the UI acts as.
+     *
+     * Defaults to [DEFAULT_USER_ID] so a fresh install behaves exactly as before, but every method
+     * below resolves its default from this property instead of a hard-coded `0`.
+     */
+    var activeUserId: Int = DEFAULT_USER_ID
+
+    fun apps(userId: Int = activeUserId): List<VirtualAppInfo> = engine.apps(userId)
+
+    fun installHostApp(packageName: String, userId: Int = activeUserId): InstallResult =
         engine.install(InstallSource.HostPackage(packageName), userId)
 
-    fun installApk(uri: Uri, userId: Int = 0): InstallResult =
+    fun installApk(uri: Uri, userId: Int = activeUserId): InstallResult =
         engine.install(InstallSource.ApkUri(uri.toString()), userId)
 
-    fun uninstall(packageName: String, userId: Int = 0): Boolean =
+    fun uninstall(packageName: String, userId: Int = activeUserId): Boolean =
         engine.uninstall(packageName, userId)
 
-    fun launch(packageName: String, userId: Int = 0): LaunchResult =
+    fun launch(packageName: String, userId: Int = activeUserId): LaunchResult =
         engine.launch(packageName, userId)
 
-    fun stop(packageName: String, userId: Int = 0): Boolean = engine.stop(packageName, userId)
+    fun stop(packageName: String, userId: Int = activeUserId): Boolean =
+        engine.stop(packageName, userId)
 
-    fun clearData(packageName: String, userId: Int = 0): Boolean =
+    fun clearData(packageName: String, userId: Int = activeUserId): Boolean =
         engine.clearData(packageName, userId)
 
     fun info(): EngineInfo = engine.info()
@@ -49,4 +64,9 @@ class AppRepository(private val engine: VirtualEngine) {
 
     fun updateConfiguration(configuration: EngineConfiguration) =
         engine.updateConfiguration(configuration)
+
+    companion object {
+        /** The virtual user a device starts with, mirroring Android's own user 0. */
+        const val DEFAULT_USER_ID = 0
+    }
 }

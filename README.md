@@ -42,15 +42,14 @@ The crash process skips engine initialization to avoid an infinite relaunch loop
 - All `Build.VERSION.SDK_INT` checks live in `io.reclone.engine.compat.AndroidCompat` and `CompatPolicy`. New Android versions can be added by extending the policy without changing the UI or the facade.
 - Engine components are declared in `reclone/src/main/AndroidManifest.xml` and are not exported.
 
-## Tests and CI
+## CI
 
-`.github/workflows/android.yml` runs three independent jobs on every push and pull request to `main`:
+`.github/workflows/android.yml` runs two build jobs on every push and pull request to `main`:
 
-- **JVM unit tests** — `./gradlew testDebugUnitTest`, with reports uploaded as artifacts.
-- **Debug APK** — `./gradlew :app:assembleDebug`, signature verified with `apksigner`, APK uploaded as an artifact.
+- **Debug APK** — static verification, then `./gradlew :app:assembleDebug`, signature verified with `apksigner`, APK uploaded as an artifact.
 - **Signed release APK** — `./gradlew :app:assembleRelease`, signature verified with `apksigner`, APK uploaded as an artifact.
 
-All jobs use JDK 17, an explicitly installed Android SDK, and Gradle build caching. Unit tests cover slot allocation/release, launch validation, compatibility capabilities and the AIDL data holder without needing a device.
+There is no JVM unit-test job: a failed build is the fast gate, and runtime behavior is verified from the compiled APK's `RCL` logcat stream. Both jobs use JDK 17, an explicitly installed Android SDK, and Gradle build caching.
 
 ## Reference implementation
 

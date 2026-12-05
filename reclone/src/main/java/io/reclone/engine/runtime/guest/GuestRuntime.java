@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.os.Build;
+import android.os.Environment;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,6 +43,7 @@ import io.reclone.engine.hook.hooks.InstrumentationHook;
 import io.reclone.engine.hook.hooks.NativeActivityThreadFallback;
 import io.reclone.engine.hook.hooks.PackageManagerHook;
 import io.reclone.engine.install.VirtualPackageLayout;
+import io.reclone.engine.install.VirtualStorage;
 import io.reclone.engine.nativebridge.NativeCore;
 import io.reclone.engine.runtime.GuestProcessContract;
 import io.reclone.engine.virtual.VirtualComponentCatalog;
@@ -226,15 +229,19 @@ public final class GuestRuntime implements GuestEnvironment {
             }
             File filesDir = new File(dataDir, "files");
             File libDir = new File(baseDir, "lib");
+            // Emulated external storage lives in the host's app-specific external directory, one
+            // subtree per virtual user. The payload carries the path the host resolved, but the
+            // guest can derive the identical path itself, so a launch never depends on it.
+            File externalRoot = VirtualStorage.hostExternalRoot(hostContext);
             File externalDir = resolveDir(
                     payload.getStringExtra(GuestProcessContract.EXTRA_EXTERNAL_DIR),
-                    VirtualPackageLayout.externalDirFor(apkFile, userId, packageName));
-            if (externalDir == null) {
-                externalDir = new File(baseDir, "external");
-            }
+                    VirtualPackageLayout.externalDirFor(externalRoot, userId, packageName));
+            File externalObbDir = VirtualPackageLayout.externalObbDirFor(
+                    externalRoot, userId, packageName);
             filesDir.mkdirs();
             libDir.mkdirs();
             externalDir.mkdirs();
+            externalObbDir.mkdirs();
             deviceProtectedDir.mkdirs();
 
             List<File> archives = new ArrayList<>();
@@ -250,7 +257,7 @@ public final class GuestRuntime implements GuestEnvironment {
             ensureNativeLibraries(archives, libDir);
 
             applyNativeIsolation(hostContext, packageName, userId, apkFile, dataDir,
-                    deviceProtectedDir, filesDir, libDir, externalDir);
+                    deviceProtectedDir, filesDir, libDir, externalDir, externalObbDir);
 
             // ART refuses to open a dex from a writable file. The installer already marks the copy
             // read-only, but apps installed by an earlier build still have a writable one on disk,
@@ -288,7 +295,7 @@ public final class GuestRuntime implements GuestEnvironment {
             // per-domain rules" before the activity can be instantiated. A guest cannot own a
             // process-wide network policy in the first place: drop its rules so the host default
             // stays authoritative.
-            applicationInfo.networkSecurityConfigRes = 0;
+            clearNetworkSecurityConfig(applicationInfo);
             applicationInfo.sourceDir = apkPath;
             applicationInfo.publicSourceDir = apkPath;
             applicationInfo.dataDir = dataDir.getAbsolutePath();
@@ -350,6 +357,22 @@ public final class GuestRuntime implements GuestEnvironment {
     }
 
     /**
+     * Drops the guest's `android:networkSecurityConfig` reference.
+     *
+     * <p>{@code ApplicationInfo.networkSecurityConfigRes} is a hidden field: it is public in the
+     * framework but missing from the SDK stubs, so a direct assignment does not compile.
+     * Reflection is the only way to clear it without forking the framework.
+     */
+    private static void clearNetworkSecurityConfig(ApplicationInfo info) {
+        try {
+            Field field = ApplicationInfo.class.getField("networkSecurityConfigRes");
+            field.setInt(info, 0);
+        } catch (Throwable error) {
+            Log.w(TAG, "could not clear networkSecurityConfigRes: " + error);
+        }
+    }
+
+    /**
      * Pushes storage rules and installs the native hooks.
      *
      * <p>The rules make the guest-visible paths resolve into this package's private directory,
@@ -363,7 +386,8 @@ public final class GuestRuntime implements GuestEnvironment {
                                              File deviceProtectedDir,
                                              File filesDir,
                                              File libDir,
-                                             File externalDir) {
+                                             File externalDir,
+                                             File externalObbDir) {
         // Already applied in bootstrap (and reported there); this only reads the cached status.
         NativeCore.prepareHiddenApi();
 
@@ -379,6 +403,10 @@ public final class GuestRuntime implements GuestEnvironment {
         File apkDir = apkFile.getParentFile();
         String apkRoot = apkDir == null ? null : apkDir.getAbsolutePath();
         String externalRoot = externalDir.getAbsolutePath();
+        String externalObbRoot = externalObbDir.getAbsolutePath();
+        // A device whose host runs in a secondary profile reports /storage/emulated/10, and app
+        // code hardcodes both that and 0; every alias has to reach the same subtree.
+        String emulated = Environment.getExternalStorageDirectory().getAbsolutePath();
 
         NativeCore.addIoRule("/data/data/" + packageName, dataRoot);
         NativeCore.addIoRule("/data/user/" + userId + "/" + packageName, dataRoot);
@@ -389,9 +417,14 @@ public final class GuestRuntime implements GuestEnvironment {
         if (apkRoot != null) {
             NativeCore.addIoRule("/data/app/" + packageName, apkRoot);
         }
+        // Android/data and Android/obb are separate trees on a real device, so they get separate
+        // targets; mapping both onto one directory makes an app that writes to both clobber them.
         NativeCore.addIoRule("/storage/emulated/0/Android/data/" + packageName, externalRoot);
-        NativeCore.addIoRule("/storage/emulated/0/Android/obb/" + packageName, externalRoot);
+        NativeCore.addIoRule("/storage/emulated/0/Android/obb/" + packageName, externalObbRoot);
         NativeCore.addIoRule("/sdcard/Android/data/" + packageName, externalRoot);
+        NativeCore.addIoRule("/sdcard/Android/obb/" + packageName, externalObbRoot);
+        NativeCore.addIoRule(emulated + "/Android/data/" + packageName, externalRoot);
+        NativeCore.addIoRule(emulated + "/Android/obb/" + packageName, externalObbRoot);
 
         // The host's own directories must never be rewritten, or the engine would isolate itself.
         // The redirect targets are whitelisted too, so a guest path that resolves into the guest's
@@ -403,6 +436,7 @@ public final class GuestRuntime implements GuestEnvironment {
         NativeCore.addIoWhitelist(filesDir.getAbsolutePath());
         NativeCore.addIoWhitelist(deRoot);
         NativeCore.addIoWhitelist(externalRoot);
+        NativeCore.addIoWhitelist(externalObbRoot);
         NativeCore.addIoWhitelist(procDir.getAbsolutePath());
         if (apkRoot != null) {
             NativeCore.addIoWhitelist(apkRoot);

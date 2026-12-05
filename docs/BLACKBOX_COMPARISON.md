@@ -74,7 +74,7 @@ refused, which is the stronger position on hardened devices.
 | Enabled | inside `handleBindApplication`, before `makeApplication` | inside `bootstrap`, before the classloader and any guest code |
 | Guest data dir | `blackbox/data/user/<uid>/<pkg>` — also assigned to `ApplicationInfo.dataDir` in `PackageManagerCompat:300` | old: `<files>/engine-files/engine-virtual/<uid>/<pkg>/data`; **new: `blackbox/data/user/<uid>/<pkg>`** (§4) |
 | Device-protected | `BEnvironment.getDeDataDir` → `data/user_de/<uid>/<pkg>` | not modelled (now created, see §4) |
-| External | `BEnvironment.getExternalUserDir` → `<external>/blackbox/storage/emulated/<uid>/Android/{data,obb}/<pkg>` | `<base>/external` mapped from `/storage/emulated/0/Android/{data,obb}/<pkg>` |
+| External | `BEnvironment.getExternalUserDir` → `<external>/blackbox/storage/emulated/<uid>/Android/{data,obb}/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>` (and `.../virtual/<uid>/obb/<pkg>`), mapped from `/storage/emulated/0/Android/{data,obb}/<pkg>` |
 | Whitelist | host paths excluded inside the hook | `NativeCore.addIoWhitelist(host files/cache/codePath)` |
 
 The important ordering property — *the redirect is live before any guest bytecode runs* — is

@@ -71,7 +71,7 @@ public final class VirtualPackageInstaller {
     }
 
     public VirtualPackageLayout layout(String packageName, int userId) {
-        return new VirtualPackageLayout(root, userId, packageName);
+        return VirtualStorage.layout(context, packageName, userId);
     }
 
     /**
@@ -109,10 +109,13 @@ public final class VirtualPackageInstaller {
         return new InstallOutcome(false, "Unsupported install source");
     }
 
-    /** Removes the engine copy of an app. The host app itself is never touched. */
+    /**
+     * Removes an app for one virtual user. The host app itself is never touched, and another
+     * virtual user's install of the same package keeps working.
+     */
     public boolean remove(String packageName, int userId) {
         try {
-            return layout(packageName, userId).deleteRecursively();
+            return layout(packageName, userId).deleteForUser();
         } catch (RuntimeException error) {
             return false;
         }
@@ -129,7 +132,9 @@ public final class VirtualPackageInstaller {
                 layout.getCacheDir(),
                 layout.getDatabasesDir(),
                 layout.getDataLibDir(),
-                layout.getDeDataDir()
+                layout.getDeDataDir(),
+                layout.getExternalDir(),
+                layout.getExternalObbDir()
         };
         for (File directory : directories) {
             if (directory.exists() && !deleteRecursively(directory)) {
@@ -269,15 +274,17 @@ public final class VirtualPackageInstaller {
         }
 
         VirtualPackageLayout layout = layout(packageName, userId);
-        layout.deleteRecursively();
+        // Only this user's tree is reset. The APK copy is shared by every virtual user, so a
+        // blanket delete here would wipe the data of the app installed for another user.
+        layout.deleteForUser();
         for (File directory : layout.directories()) {
             if (!directory.isDirectory() && !directory.mkdirs()) {
-                layout.deleteRecursively();
+                layout.deleteForUser();
                 return new InstallOutcome(false, "Could not create virtual storage");
             }
         }
         if (!copyApk(sourceApk, layout.getApkFile())) {
-            layout.deleteRecursively();
+            layout.deleteForUser();
             return new InstallOutcome(false, "Could not copy APK");
         }
 
@@ -307,13 +314,13 @@ public final class VirtualPackageInstaller {
         }
 
         if (!layout.isInstalled()) {
-            layout.deleteRecursively();
+            layout.deleteForUser();
             return new InstallOutcome(false, "APK copy is empty");
         }
         // Re-parse the copy: a truncated copy must not become a launchable app.
         ArchiveMetadata verified = readMetadata(layout.getApkFile(), packageName);
         if (verified == null || !packageName.equals(verified.getPackageName())) {
-            layout.deleteRecursively();
+            layout.deleteForUser();
             return new InstallOutcome(false, "APK copy could not be verified");
         }
 
