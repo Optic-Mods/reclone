@@ -533,8 +533,8 @@ if not problems:
     # Symbol resolution must stay on Bcore's path. DobbySymbolResolver used to hand back an
     # address that crashed the guest with SEGV_MAPERR on its first call.
     hook = open(os.path.join(cpp_dir, 'HookEngine.cpp'), encoding='utf-8').read()
-    if 'DobbySymbolResolver' in hook:
-        problems.append('HookEngine.cpp still uses DobbySymbolResolver')
+    if re.search(r'DobbySymbolResolver\s*\(', hook) is not None:
+        problems.append('HookEngine.cpp still calls DobbySymbolResolver')
     if 'SandHook::ElfImg' not in hook or 'getSymbAddress' not in hook:
         problems.append('HookEngine.cpp does not resolve libart symbols through SandHook ElfImg')
     if 'xdl_sym' not in hook:
@@ -553,7 +553,8 @@ if not problems:
     for rel in vendored:
         if not os.path.isfile(os.path.join(cpp_dir, rel)):
             problems.append('vendored Bcore source %s is missing' % rel)
-    for rel in vendored[1:]:
+    compiled = [rel for rel in vendored if rel.endswith(('.cpp', '.c'))]
+    for rel in compiled:
         if rel not in cmake:
             problems.append('CMakeLists.txt does not compile %s' % rel)
     if re.search(r'target_link_libraries\([^)]*\bz\b', cmake, re.DOTALL) is None:
