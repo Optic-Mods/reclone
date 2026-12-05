@@ -1,10 +1,12 @@
 package io.reclone.engine.hook;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -82,9 +84,53 @@ public final class Reflector {
                 return method;
             } catch (NoSuchMethodException ignored) {
                 // Continue with the superclass.
+            } catch (SecurityException denied) {
+                // setAccessible refused: the member exists but stays inaccessible. Try the bypass.
+                break;
             }
         }
+        // Every direct lookup was refused or found nothing, which is what a failed hidden-API
+        // exemption looks like: the member exists but the filter hides it from getDeclaredMethod.
+        Method bypassed = findViaBypass(type, name, parameterTypes);
+        if (bypassed != null) {
+            METHOD_CACHE.put(key, bypassed);
+            return bypassed;
+        }
         throw new NoSuchMethodException(type.getName() + '.' + name);
+    }
+
+    /**
+     * Finds a hidden method through the raw {@code ArtMethod} array.
+     *
+     * <p>{@link HiddenApiBypass#getDeclaredMethods} reads the class's method table directly, so it
+     * sees members that {@code getDeclaredMethod} filters out when the hidden-API exemption did not
+     * apply. This is the fallback that keeps hooks working on API 30+ devices where every
+     * exemption path is refused.
+     */
+    private static Method findViaBypass(Class<?> type, String name, Class<?>[] parameterTypes) {
+        if (!HiddenApiBypass.isAvailable()) {
+            return null;
+        }
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            for (Executable executable : HiddenApiBypass.getDeclaredMethods(current)) {
+                if (!(executable instanceof Method)) {
+                    continue;
+                }
+                Method method = (Method) executable;
+                if (!method.getName().equals(name)
+                        || !Arrays.equals(method.getParameterTypes(), parameterTypes)) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                } catch (Throwable ignored) {
+                    // Keep going: an inaccessible Method object is still better than none, and the
+                    // caller decides whether it can be used.
+                }
+                return method;
+            }
+        }
+        return null;
     }
 
     /**
@@ -102,6 +148,19 @@ public final class Reflector {
                         && method.getParameterTypes().length == parameterCount) {
                     method.setAccessible(true);
                     return method;
+                }
+            }
+        }
+        // getDeclaredMethods itself only returns what the caller may see, so when it found nothing
+        // the member is probably hidden rather than absent.
+        if (HiddenApiBypass.isAvailable()) {
+            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                for (Executable executable : HiddenApiBypass.getDeclaredMethods(current)) {
+                    if (executable instanceof Method
+                            && executable.getName().equals(name)
+                            && executable.getParameterTypes().length == parameterCount) {
+                        return (Method) executable;
+                    }
                 }
             }
         }

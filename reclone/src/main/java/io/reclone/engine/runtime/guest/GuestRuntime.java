@@ -159,7 +159,7 @@ public final class GuestRuntime implements GuestEnvironment {
         // reflects into the framework. This must run from a normal JNI call (not from JNI_OnLoad,
         // see the note there): the exemption call re-enters ART and deadlocks if it happens while
         // the library is still loading. Everything after this line runs unrestricted.
-        int hiddenApi = NativeCore.prepareHiddenApi();
+        int hiddenApi = io.reclone.engine.hook.HiddenApi.prepareCode();
         if (hiddenApi != NativeCore.HIDDEN_API_OK) {
             // Report both steps and the real cause. "nativeAvailable=false" alone could not tell a
             // missing library apart from one ART rejected because JNI_OnLoad returned JNI_ERR,
@@ -410,7 +410,7 @@ public final class GuestRuntime implements GuestEnvironment {
                                              File externalDir,
                                              File externalObbDir) {
         // Already applied in bootstrap (and reported there); this only reads the cached status.
-        NativeCore.prepareHiddenApi();
+        io.reclone.engine.hook.HiddenApi.prepareCode();
 
         File procDir = new File(filesDir, "proc");
         procDir.mkdirs();

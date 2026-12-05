@@ -1090,6 +1090,65 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'the guest Application identity chain is incomplete'; fi
 }
 
+check_hidden_api() {
+    printf '== Hidden API exemption\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+
+
+def read(rel):
+    with open(os.path.join(root, rel), encoding='utf-8') as handle:
+        return handle.read()
+
+
+bypass = read('reclone/src/main/java/io/reclone/engine/hook/HiddenApiBypass.java')
+facade = read('reclone/src/main/java/io/reclone/engine/hook/HiddenApi.java')
+runtime = read('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java')
+consumer = read('reclone/consumer-rules.pro')
+
+# The mirrors repeat ART's field declarations; losing one makes every derived offset wrong.
+for field in ('classLoader', 'componentType', 'dexCache', 'ifTable', 'iFields', 'methods',
+              'sFields', 'artFieldOrMethod', 'handleKind'):
+    if field not in bypass:
+        problems.append('HiddenApiBypass lost the mirror field %r' % field)
+
+for mirror in ('Mirrors.MethodHandleImpl', 'Mirrors.HandleInfo', 'Mirrors.NeverCall'):
+    if mirror not in bypass:
+        problems.append('HiddenApiBypass is missing %s' % mirror)
+
+# Without these keeps R8 reorders the mirrors in release builds and the Unsafe reads crash.
+for keep in ('-keep class io.reclone.engine.hook.HiddenApiBypass$Mirrors$* { *; }',
+             '-keepclassmembers class io.reclone.engine.hook.HiddenApiBypass$Mirrors$*'):
+    if keep not in consumer:
+        problems.append('consumer-rules.pro is missing: %s' % keep)
+
+# API 30+ is exactly where the native path is a dead end, so Unsafe has to be tried first there.
+if 'API_STRIPPED_ART = 30' not in facade:
+    problems.append('HiddenApi no longer treats API 30 as the stripped-ART boundary')
+if 'attemptUnsafe()' not in facade:
+    problems.append('HiddenApi does not use the Unsafe bypass')
+
+# A raw NativeCore call in the guest bypasses the ordering and reports the misleading
+# "all exemption paths failed" line even though the Unsafe path would have worked.
+if 'HiddenApi.prepareCode()' not in runtime:
+    problems.append('GuestRuntime does not apply the exemption through the HiddenApi facade')
+if re.search(r'NativeCore\.prepareHiddenApi\(\)', runtime):
+    problems.append('GuestRuntime still calls NativeCore.prepareHiddenApi directly')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      Unsafe bypass first on API 30+, mirrors kept for R8')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'the hidden-API exemption chain regressed'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1105,6 +1164,7 @@ check_launch_ids
 check_storage_layout
 check_source_syntax
 check_guest_application
+check_hidden_api
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

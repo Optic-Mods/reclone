@@ -199,6 +199,23 @@ mutates tracked sources, conflicts with the manifest merger, and creates merge c
   build for it.
 - NDK `26.3.11579264`, CMake `3.22.1`, `-fvisibility=hidden -fno-exceptions -fno-rtti -O2`.
 
+## Hidden-API exemption
+
+- Two mechanisms, in an order that depends on the platform: the **native** path
+  (`src/main/cpp/HiddenApi.cpp`) calls `VMRuntime.setHiddenApiExemptions` through JNI and then
+  through ART's exported symbol, and the **Unsafe** path (`HiddenApiBypass.java`) reads the class's
+  raw `ArtMethod` array. Below API 30 the native path goes first; from API 30 it is a known dead end
+  (JNI `GetMethodID` is itself filtered, and libart ships stripped in the ART APEX), so the Unsafe
+  path goes first and the native attempt is skipped as a first step.
+- Technique from LSPosed's `HiddenApiBypass` (Apache-2.0), reimplemented without the compile-time
+  `sun.misc.Unsafe` / `VMRuntime` stubs so nothing shadows a platform class.
+- The field offsets are derived from **mirror classes** that repeat ART's declarations in order, not
+  hardcoded. `consumer-rules.pro` must keep them: if R8 reorders `Mirrors$*`, the derived offsets
+  point at the wrong slots and the `Unsafe` writes corrupt the heap instead of failing cleanly.
+- `Reflector.findMethod` / `findMethodByCount` fall back to the bypass walk when ordinary lookup
+  finds nothing, so hooks still resolve hidden members on devices where every exemption path is
+  refused.
+
 ## What is not implemented
 
 - Guest **services**, **content providers** and **broadcast receivers** are not dispatched yet.

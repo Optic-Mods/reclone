@@ -1,19 +1,32 @@
 package io.reclone.engine.hook;
 
+import android.os.Build;
+
 import io.reclone.engine.nativebridge.NativeCore;
 
 /**
  * Hidden-API exemption facade.
  *
- * <p>This deliberately does <em>not</em> call {@code VMRuntime.setHiddenApiExemptions} itself.
- * ART evaluates hidden-API policy against the caller's domain, and a Java caller is always in the
- * "application" domain, so the call is refused or silently ignored there. The exemption is
- * therefore applied from native code (see {@code src/main/cpp/HiddenApi.cpp}) and this class only
- * reports the outcome.
+ * <p>Two mechanisms exist and neither is reliable everywhere, so both are tried in an order that
+ * depends on the platform:
  *
- * <p>Callers must treat {@link Status#PARTIAL} and {@link Status#UNAVAILABLE} as "hidden
- * reflection may fail" and use the guarded lookups in {@link Reflector} rather than assuming a
- * member exists.
+ * <ul>
+ *   <li><b>Native</b> ({@code src/main/cpp/HiddenApi.cpp}) — calls
+ *       {@code VMRuntime.setHiddenApiExemptions} through JNI, then through ART's exported symbol.
+ *       Cheap and proven up to API 29. From API 30 both halves break: JNI method lookup is itself
+ *       subject to hidden-API policy, and libart ships stripped inside the ART APEX so the symbol
+ *       is not exported.</li>
+ *   <li><b>Unsafe</b> ({@link HiddenApiBypass}) — reaches the same method through the class's raw
+ *       {@code methods} array, which no lookup filter touches. Costs one reflective pass, and is
+ *       the only path that works on API 30+.</li>
+ * </ul>
+ *
+ * <p>Below API 30 the native path runs first because it cannot crash a guest; the Unsafe path is
+ * the last resort. From API 30 the Unsafe path goes first, since the native attempt is known to
+ * fail there and only produces two alarming error lines before doing so.
+ *
+ * <p>Callers must treat {@link Status#PARTIAL} and {@link Status#UNAVAILABLE} as "hidden reflection
+ * may fail" and use the guarded lookups in {@link Reflector} rather than assuming a member exists.
  */
 public final class HiddenApi {
 
@@ -30,6 +43,11 @@ public final class HiddenApi {
             return this != UNAVAILABLE;
         }
     }
+
+    /** First API level where both native paths are dead ends. */
+    private static final int API_STRIPPED_ART = 30;
+
+    private static final String TAG = "ReCloneHiddenApi";
 
     private static volatile Status sStatus;
 
@@ -48,9 +66,26 @@ public final class HiddenApi {
         }
         synchronized (HiddenApi.class) {
             if (sStatus == null) {
-                sStatus = mapStatus(NativeCore.prepareHiddenApi());
+                sStatus = attempt();
             }
             return sStatus;
+        }
+    }
+
+    /**
+     * Same as {@link #prepare()}, in the {@code NativeCore.HIDDEN_API_*} numbering.
+     *
+     * <p>Kept so the launch-path diagnostics can keep reporting a single numeric status while the
+     * decision itself lives here.
+     */
+    public static int prepareCode() {
+        switch (prepare()) {
+            case OK:
+                return NativeCore.HIDDEN_API_OK;
+            case PARTIAL:
+                return NativeCore.HIDDEN_API_PARTIAL;
+            default:
+                return NativeCore.HIDDEN_API_UNAVAILABLE;
         }
     }
 
@@ -68,6 +103,54 @@ public final class HiddenApi {
     /** Resets the cached status; used by tests and when a guest process re-bootstraps. */
     public static void reset() {
         sStatus = null;
+    }
+
+    private static Status attempt() {
+        if (Build.VERSION.SDK_INT >= API_STRIPPED_ART) {
+            Status unsafe = attemptUnsafe();
+            if (unsafe == Status.OK) {
+                io.reclone.engine.diagnostics.Log.i(TAG, "hidden-API exemption applied via Unsafe");
+                return Status.OK;
+            }
+            Status nativeStatus = mapStatus(NativeCore.prepareHiddenApi());
+            // Whichever succeeded wins; a PARTIAL from either is the honest answer otherwise.
+            if (nativeStatus == Status.OK) {
+                io.reclone.engine.diagnostics.Log.i(TAG, "hidden-API exemption applied via native");
+                return Status.OK;
+            }
+            return unsafe == Status.PARTIAL || nativeStatus == Status.PARTIAL
+                    ? Status.PARTIAL
+                    : Status.UNAVAILABLE;
+        }
+
+        Status nativeStatus = mapStatus(NativeCore.prepareHiddenApi());
+        if (nativeStatus == Status.OK) {
+            io.reclone.engine.diagnostics.Log.i(TAG, "hidden-API exemption applied via native");
+            return Status.OK;
+        }
+        Status unsafe = attemptUnsafe();
+        if (unsafe == Status.OK) {
+            io.reclone.engine.diagnostics.Log.i(TAG, "hidden-API exemption applied via Unsafe");
+            return Status.OK;
+        }
+        return nativeStatus == Status.PARTIAL || unsafe == Status.PARTIAL
+                ? Status.PARTIAL
+                : Status.UNAVAILABLE;
+    }
+
+    private static Status attemptUnsafe() {
+        try {
+            if (!HiddenApiBypass.isAvailable()) {
+                return Status.UNAVAILABLE;
+            }
+            if (HiddenApiBypass.exempt(HiddenApiBypass.WILDCARD)) {
+                return Status.OK;
+            }
+            return Status.UNAVAILABLE;
+        } catch (Throwable throwable) {
+            // The bypass is defensive already; this is the belt for a link-time surprise.
+            return Status.UNAVAILABLE;
+        }
     }
 
     private static Status mapStatus(int nativeStatus) {
