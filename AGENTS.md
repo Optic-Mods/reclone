@@ -26,6 +26,21 @@
   depend on `:virtual-components`; it addresses generated classes by name only
   (`VirtualComponentCatalog`), so there is no cycle.
 
+## Launch path & guest identity
+
+- A guest has **one** identity: the component-pool index (the `:guestN` number). It is the
+  `EngineBinderRegistry` key, `LaunchSpec.slot`, the intent extra the guest reads back, and
+  `ProcessSlot.index`. Never add a second id — the host used to mint its own 1-based counter while
+  the guest reported the 0-based index, so no registration ever matched and every launch sat out the
+  full 15 s timeout before "opening anyway".
+- `GuestProcessService` must accept slot 0: pool indexes are 0-based, so only a missing extra
+  (`-1`) is invalid. `tools/verify_static.sh` (`check_launch_ids`) fails if either rule breaks.
+- The ActivityThread hooks (`mH.mCallback`, `mInstrumentation`) are installed **natively first**
+  (`NativeActivityThreadFallback` → `ActivityThreadFallback.cpp`, mask reported in the log). The
+  Java reflection hooks for the same fields are hidden API and exist only as the fallback for builds
+  whose native core is unavailable. `InstrumentationHook.prepare()` builds the instance the native
+  side installs, so both paths put the *same* object in place.
+
 ## Diagnostics
 
 - The engine log is **in memory only**. `LogStore` (bounded 4000-line ring) lives in the host
@@ -40,6 +55,11 @@
 - The Debug tab subscribes through `VirtualEngine.observeDiagnostics` (backlog once, then each new
   line) instead of polling. `clearDiagnostics()` empties the ring and pushes an empty snapshot to
   every subscriber, so the visible log clears immediately.
+- Native code logs through `reclone::logLine` (the `Log.h` macros → `NativeLog.cpp` →
+  `NativeLog.java`), **never** `__android_log_print` directly: that call only reaches logcat, so a
+  native failure such as a refused hidden-API field write would stay invisible without adb. The sink
+  is attached by `NativeCore`'s static initializer right after JNI registration and reported by
+  `NativeCore.isLogSinkAttached()`.
 
 ## UI stack (`:app`)
 

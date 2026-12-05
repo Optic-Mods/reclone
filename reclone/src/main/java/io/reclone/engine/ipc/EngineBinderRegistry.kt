@@ -17,18 +17,22 @@ object EngineBinderRegistry {
     private val registrations = LinkedHashMap<Int, Registration>()
     private val expectedTokens = HashMap<Int, String>()
     private val observers = CopyOnWriteArrayList<GuestObserver>()
-    private var nextSlot = 1
-
-    /** Reserve a slot id and the token the matching guest must present. */
-    fun allocateSlot(token: String): Int = synchronized(lock) {
-        val slot = nextSlot++
-        expectedTokens[slot] = token
-        slot
+    /**
+     * Declares the token the guest of [slotId] must present when it attaches.
+     *
+     * [slotId] is the component-pool index (`:guestN`), which is the one identifier the host and
+     * the guest both already know: the guest derives it from its own service intent, so no
+     * host-allocated counter is involved. The host used to mint a separate 1-based id here while
+     * the guest reported the 0-based index, which made every single registration fail — slot 0 was
+     * refused outright and every later slot presented a token registered under the next id.
+     */
+    fun expectGuest(slotId: Int, token: String) = synchronized(lock) {
+        expectedTokens[slotId] = token
     }
 
     fun register(info: GuestProcessInfo, guest: IGuestProcess, callback: IGuestCallback?): Int {
         val expected = synchronized(lock) { expectedTokens[info.slotId] }
-        if (info.slotId <= 0 || expected == null || expected != info.token) return -1
+        if (info.slotId < 0 || expected == null || expected != info.token) return -1
 
         val death = IBinder.DeathRecipient { unregister(info.slotId) }
         val registration = Registration(info, guest, callback, death)

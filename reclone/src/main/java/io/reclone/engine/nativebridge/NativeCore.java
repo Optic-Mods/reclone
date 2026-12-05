@@ -1,6 +1,7 @@
 package io.reclone.engine.nativebridge;
 
 import io.reclone.engine.diagnostics.Log;
+import io.reclone.engine.diagnostics.NativeLog;
 
 /**
  * Java surface of {@code libreclone.so}.
@@ -47,6 +48,14 @@ public final class NativeCore {
      */
     public static final int HIDDEN_API_SKIPPED = 3;
 
+    /** Bit flag: the {@code ActivityThread.mH} callback was installed through JNI. */
+    public static final int ACTIVITY_THREAD_CALLBACK = 1;
+    /** Bit flag: the guest {@code Instrumentation} was installed through JNI. */
+    public static final int ACTIVITY_THREAD_INSTRUMENTATION = 2;
+    /** Both {@code ActivityThread} halves installed. */
+    public static final int ACTIVITY_THREAD_COMPLETE =
+            ACTIVITY_THREAD_CALLBACK | ACTIVITY_THREAD_INSTRUMENTATION;
+
     private static final boolean LOADED;
     private static final String LOAD_ERROR;
 
@@ -57,6 +66,7 @@ public final class NativeCore {
     private static volatile int sHiddenApiStatus = HIDDEN_API_UNAVAILABLE;
     private static volatile int sIoHookCount;
     private static volatile int sNativeLoadHooked;
+    private static volatile boolean sLogSinkAttached;
 
     static {
         boolean loaded = false;
@@ -90,6 +100,19 @@ public final class NativeCore {
         }
         REGISTERED = registered;
         REGISTER_ERROR = registerError;
+
+        if (registered) {
+            // Bind the native→Java log sink before anything native runs. From here on every
+            // LOGI/LOGW/LOGE in libreclone.so lands in the Debug tab (and logcat), which is the
+            // only way a native failure such as a refused hidden-API field write is visible
+            // without adb attached.
+            try {
+                nativeAttachLogSink(NativeLog.class);
+                sLogSinkAttached = nativeLogSinkAttached();
+            } catch (Throwable throwable) {
+                Log.w(TAG, "native log sink could not be attached", throwable);
+            }
+        }
     }
 
     private static String describe(Throwable throwable) {
@@ -131,6 +154,10 @@ public final class NativeCore {
 
     private static native int nativeInstallActivityThreadFallback(
             Object activityThread, Object handlerCallback, Object instrumentation);
+
+    private static native void nativeAttachLogSink(Class<?> sinkClass);
+
+    private static native boolean nativeLogSinkAttached();
 
     private static native String nativeVersion();
 
@@ -318,6 +345,11 @@ public final class NativeCore {
         return sNativeLoadHooked == 1;
     }
 
+    /** True when native {@code LOG*} output reaches the in-memory debug stream. */
+    public static boolean isLogSinkAttached() {
+        return sLogSinkAttached;
+    }
+
     public static int installedHookCount() {
         if (!usable()) {
             return 0;
@@ -330,11 +362,13 @@ public final class NativeCore {
     }
 
     /**
-     * Installs the {@code ActivityThread} hooks through JNI instead of Java reflection.
+     * Installs the {@code ActivityThread} hooks through JNI. This is the primary path.
      *
-     * <p>Used when the Java path cannot reach {@code mH} or {@code mInstrumentation}, which happens
-     * on devices that refuse the reflective lookup. The native side lifts the hidden-API
-     * restriction before touching the fields, so this succeeds exactly where the Java path fails.
+     * <p>The native side lifts the hidden-API restriction and then writes {@code mH.mCallback} and
+     * {@code mInstrumentation} with real JNI field ids, so it succeeds where reflection is refused.
+     * {@link io.reclone.engine.hook.hooks.HandlerCallbackHook} and
+     * {@link io.reclone.engine.hook.hooks.InstrumentationHook} remain the fallback for builds whose
+     * native core is unavailable.
      *
      * @param activityThread  the object from {@code ActivityThread.currentActivityThread()}
      * @param handlerCallback a {@code Handler.Callback} rewriting proxy launches, or {@code null}

@@ -53,10 +53,12 @@ class BinderProcessAllocator(
         }
 
         val token = launch?.token ?: UUID.randomUUID().toString()
-        val numericSlot = EngineBinderRegistry.allocateSlot(token)
+        // The pool index is the registration id too: the guest reads it from its own service
+        // intent, so the token and the id can never disagree.
+        EngineBinderRegistry.expectGuest(index, token)
         val processName = VirtualComponentCatalog.processName(index)
         val slot = ProcessSlot(
-            id = "slot-$numericSlot",
+            id = "slot-$index",
             packageName = packageName,
             userId = userId,
             token = token,
@@ -66,7 +68,7 @@ class BinderProcessAllocator(
 
         val spec = launch?.copy(slot = index, processName = processName, token = token)
         if (!startGuest(slot, spec)) {
-            EngineBinderRegistry.unregister(numericSlot)
+            EngineBinderRegistry.unregister(index)
             return null
         }
         synchronized(lock) { slots[slot.id] = slot }

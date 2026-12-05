@@ -9,6 +9,7 @@
 #include "IOUniformer.h"
 #include "Log.h"
 #include "NativeLoadHook.h"
+#include "NativeLog.h"
 
 namespace {
 
@@ -85,6 +86,17 @@ jint nativeInstallActivityThreadFallback(JNIEnv *env,
                                                   instrumentation);
 }
 
+void nativeAttachLogSink(JNIEnv *env, jclass clazz, jclass sinkClass) {
+    const bool attached = reclone::attachLogSink(env, sinkClass);
+    // Reported through the regular macros on purpose: this single line proves, from the Java side,
+    // whether the native stream is connected.
+    LOGI("native log sink %s", attached ? "attached" : "unavailable");
+}
+
+jboolean nativeLogSinkAttached(JNIEnv *env, jclass clazz) {
+    return reclone::logSinkAttached() ? JNI_TRUE : JNI_FALSE;
+}
+
 jstring nativeVersion(JNIEnv *env, jclass clazz) {
     return env->NewStringUTF("reclone-native-1");
 }
@@ -108,6 +120,9 @@ const JNINativeMethod kMethods[] = {
         {"nativeInstallActivityThreadFallback",
          "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)I",
          reinterpret_cast<void *>(nativeInstallActivityThreadFallback)},
+        {"nativeAttachLogSink", "(Ljava/lang/Class;)V",
+         reinterpret_cast<void *>(nativeAttachLogSink)},
+        {"nativeLogSinkAttached", "()Z", reinterpret_cast<void *>(nativeLogSinkAttached)},
         {"nativeVersion", "()Ljava/lang/String;", reinterpret_cast<void *>(nativeVersion)},
 };
 

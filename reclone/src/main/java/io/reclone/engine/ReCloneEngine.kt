@@ -261,6 +261,10 @@ class ReCloneEngine(
                     putExtra(LaunchActivity.EXTRA_PACKAGE_NAME, packageName)
                     putExtra(LaunchActivity.EXTRA_USER_ID, userId)
                     putExtra(LaunchActivity.EXTRA_LABEL, app.label)
+                    // Without the APK path the launch screen can only show the generic system
+                    // icon, which is why every app looked identical while starting.
+                    putExtra(LaunchActivity.EXTRA_APK_PATH, app.virtualApkPath)
+                    putExtra(LaunchActivity.EXTRA_ACTIVITY, app.mainActivity)
                 }
             )
             LaunchResult(true, "Starting ${app.label}")

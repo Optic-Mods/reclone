@@ -170,7 +170,16 @@ public class LaunchActivity extends Activity {
         guest.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
         mainHandler.removeCallbacks(timeout);
-        startActivity(guest);
+        try {
+            startActivity(guest);
+        } catch (Throwable error) {
+            // An undeclared proxy component — the generated manifest not reaching the APK — throws
+            // ActivityNotFoundException here, on the main thread. Uncaught, that took the launch
+            // screen down instead of telling the user what was wrong.
+            Log.e(TAG, "could not start the proxy activity " + proxy, error);
+            fail("The virtual activity could not be started: " + error);
+            return;
+        }
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         finished.set(true);
         finish();
@@ -193,10 +202,14 @@ public class LaunchActivity extends Activity {
         try {
             if (apkPath != null) {
                 PackageManager manager = getPackageManager();
-                ApplicationInfo info = manager.getPackageArchiveInfo(apkPath, 0) != null
-                        ? manager.getPackageArchiveInfo(apkPath, 0).applicationInfo
-                        : null;
+                // GET_META_DATA is required for apps whose icon is an adaptive icon or points at
+                // another component; without it loadIcon() falls back to the generic system icon.
+                android.content.pm.PackageInfo archive =
+                        manager.getPackageArchiveInfo(apkPath, PackageManager.GET_META_DATA);
+                ApplicationInfo info = archive != null ? archive.applicationInfo : null;
                 if (info != null) {
+                    // Both paths must point at the archive, or the resource lookup resolves
+                    // against ReClone's own resources and returns the wrong drawable.
                     info.sourceDir = apkPath;
                     info.publicSourceDir = apkPath;
                     Drawable icon = info.loadIcon(manager);

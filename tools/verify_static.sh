@@ -705,6 +705,65 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'ABI targets disagree'; fi
 }
 
+check_launch_ids() {
+    printf '== Guest slot identity\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+
+
+def read(rel):
+    with open(os.path.join(root, rel), encoding='utf-8') as handle:
+        return handle.read()
+
+
+sources = []
+for directory in ('reclone/src/main/java', 'app/src/main/java'):
+    for base, _, files in os.walk(os.path.join(root, directory)):
+        for name in files:
+            if name.endswith(('.java', '.kt')):
+                sources.append(os.path.join(base, name))
+
+# A guest has exactly one identity: the component-pool index (the :guestN number). The host used
+# to mint a second, 1-based id while the guest reported the 0-based index, so no registration ever
+# matched and every launch waited the full timeout for a runtime that had in fact booted.
+for path in sources:
+    with open(path, encoding='utf-8') as handle:
+        if 'allocateSlot(' in handle.read():
+            problems.append('%s still calls EngineBinderRegistry.allocateSlot()'
+                            % os.path.relpath(path, root))
+
+registry = read('reclone/src/main/java/io/reclone/engine/ipc/EngineBinderRegistry.kt')
+if 'fun expectGuest(' not in registry:
+    problems.append('EngineBinderRegistry has no expectGuest(): slot ids must be the pool index')
+if 'nextSlot' in registry:
+    problems.append('EngineBinderRegistry still keeps its own 1-based slot counter')
+
+service = read('reclone/src/main/java/io/reclone/engine/runtime/GuestProcessService.kt')
+if re.search(r'slotId\s*<=\s*0', service):
+    problems.append('GuestProcessService rejects slot 0; pool indexes are 0-based')
+
+allocator = read('reclone/src/main/java/io/reclone/engine/process/BinderProcessAllocator.kt')
+if 'expectGuest(index' not in allocator:
+    problems.append('BinderProcessAllocator does not register the pool index as the slot id')
+
+contract = read('reclone/src/main/java/io/reclone/engine/runtime/GuestProcessContract.kt')
+if 'putExtra(EXTRA_SLOT_INDEX, spec.slot)' not in contract:
+    problems.append('GuestProcessContract does not send the slot index to the guest')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      one slot id: the component-pool index')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'guest slot identity is inconsistent'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -716,6 +775,7 @@ check_cpp_symbols
 check_readonly_apk
 check_sources
 check_permissions
+check_launch_ids
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

@@ -81,7 +81,8 @@ open class GuestProcessService : Service() {
         if (intent == null) return START_NOT_STICKY
         val slotId = intent.getIntExtra(EXTRA_SLOT_ID, -1)
         val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
-        if (slotId <= 0) return START_NOT_STICKY
+        // Slot 0 is a real slot: the index is 0-based, so only a missing extra (-1) is invalid.
+        if (slotId < 0) return START_NOT_STICKY
 
         // GuestProcessInfo is a Java parcelable: positional args only.
         processInfo = GuestProcessInfo(

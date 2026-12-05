@@ -1,6 +1,7 @@
 package io.reclone.engine.runtime.guest;
 
 import android.app.Application;
+import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -438,9 +439,29 @@ public final class GuestRuntime implements GuestEnvironment {
         HookManager manager = HookManager.get();
         InstrumentationHook instrumentationHook = new InstrumentationHook();
         HandlerCallbackHook handlerHook = new HandlerCallbackHook();
+
+        // ActivityThread first, entirely through JNI. The two Java hooks write the same fields via
+        // hidden-API reflection, which is exactly what gets refused on a hardened device; making
+        // the native installer primary means the launch rewrite no longer depends on it. The Java
+        // hooks stay as the fallback for builds whose native core is unavailable.
+        //
+        // prepare() must run first: the native installer needs the real GuestInstrumentation
+        // instance to write, and building it here means the Java fallback below reuses it instead
+        // of copying the original's state onto a second one.
+        Instrumentation guestInstrumentation = instrumentationHook.prepare();
+        int nativeMask = NativeActivityThreadFallback.install(guestInstrumentation);
+        boolean handlerDone =
+                (nativeMask & NativeCore.ACTIVITY_THREAD_CALLBACK) != 0;
+        boolean instrumentationDone =
+                (nativeMask & NativeCore.ACTIVITY_THREAD_INSTRUMENTATION) != 0;
+
         manager.add(new ContextHook());
-        manager.add(instrumentationHook);
-        manager.add(handlerHook);
+        if (!instrumentationDone) {
+            manager.add(instrumentationHook);
+        }
+        if (!handlerDone) {
+            manager.add(handlerHook);
+        }
         // Permission hooks come last: they need the guest context (for app-ops) and they answer
         // from decisions the host has already recorded.
         manager.add(new PackageManagerHook());
@@ -449,16 +470,15 @@ public final class GuestRuntime implements GuestEnvironment {
         manager.installAll(Build.VERSION.SDK_INT);
         Log.i(TAG, "hooks active: " + manager.installedCount()
                 + ", unavailable: " + manager.failedCount());
+        Log.i(TAG, "activity thread: native mask " + nativeMask
+                + (handlerDone && instrumentationDone ? " (fully native)" : " (java assist)"));
 
-        // ActivityThread is the one place where reflection is routinely refused, and losing it
-        // means the guest activity never replaces the proxy. Retry those two hooks natively.
-        if (!handlerHook.isInstalled() || !instrumentationHook.isInstalled()) {
-            boolean installed = NativeActivityThreadFallback.install(
-                    handlerHook.isInstalled(),
-                    instrumentationHook.isInstalled(),
-                    instrumentationHook.guestInstrumentation());
-            Log.i(TAG, "activity-thread fallback: " + (installed ? "active (mask "
-                    + NativeActivityThreadFallback.installMask() + ")" : "unavailable"));
+        boolean handlerReady = handlerDone || handlerHook.isInstalled();
+        boolean instrumentationReady = instrumentationDone || instrumentationHook.isInstalled();
+        if (!handlerReady || !instrumentationReady) {
+            Log.w(TAG, "activity-thread hook incomplete (handler=" + handlerReady
+                    + ", instrumentation=" + instrumentationReady
+                    + "); proxy launches will not be rewritten");
         }
     }
 

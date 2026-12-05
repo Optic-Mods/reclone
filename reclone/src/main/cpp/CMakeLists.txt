@@ -30,7 +30,9 @@ add_library(reclone SHARED
     HookEngine.cpp
     IOUniformer.cpp
     NativeLoadHook.cpp
-    ActivityThreadFallback.cpp)
+    ActivityThreadFallback.cpp
+    NativeLog.cpp
+)
 
 target_include_directories(reclone PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
