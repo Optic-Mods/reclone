@@ -95,6 +95,14 @@
   that builds them, and its test fails if one guest path gets two targets. That is what makes it real
   external storage (visible to the user, writable without a storage permission);
   `VirtualStorage.hostExternalRoot()` is the only place that resolves the host external root.
+- The guest is **sandboxed to that tree**. `externalRules()` maps the whole storage root (not just
+  `Android/data/<pkg>`) into the user's sandbox, so `/sdcard/DCIM/x.jpg` reads the virtual user's
+  copy, never the device's real file. `IOUniformer.cpp` must hook *every* path-taking libc entry
+  point (`open`, `openat`, `fopen`, `stat`/`lstat`/`fstatat`/`statx`, `access`, `readlink(at)`,
+  `opendir`, `scandir`, `mkdir(at)`, `unlink(at)`, `remove`, `rename(at)`, `link(at)`, `symlink(at)`,
+  `chmod`/`chown`/`utimensat`, `truncate`, `creat`): an unhooked one is a hole in the sandbox, and
+  `check_storage_layout` fails if the list shrinks. Whitelists cover the host's own dirs and **only
+  the current user's** sandbox — never the shared `virtual/` root, or one user could read another's.
 - Virtual users: every app is keyed by `(userId, packageName)` and `data/app/<pkg>` is shared by all
   users, so deletion must go through `VirtualPackageLayout.deleteForUser()` — the APK is removed only
   once the last user of that package is gone. `deleteRecursively()` wipes every user and is only for

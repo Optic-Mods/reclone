@@ -52,28 +52,45 @@ blank window.
 
 ## Storage isolation
 
-`IOUniformer` inline-hooks the libc entry points that every file access passes through:
-`open`, `openat`, `fopen`, `stat`, `lstat`, `access`, `faccessat`, `unlink`, `unlinkat`, `rename`,
-`renameat`, `mkdir`, `mkdirat`, `opendir`, `rmdir`, `readlink`, `statfs`, `__statfs` (plus
-`stat64`/`lstat64` on 32-bit). A rule table maps guest-visible paths onto per-package directories:
+`IOUniformer` inline-hooks the libc entry points that every file access passes through. The hooked
+set is the whole path-taking libc surface — `open`, `openat`, `fopen`, `stat`, `lstat`,
+`fstatat`, `statx`, `access`, `faccessat`, `readlink`, `readlinkat`, `opendir`, `scandir`, `mkdir`,
+`mkdirat`, `rmdir`, `unlink`, `unlinkat`, `remove`, `rename`, `renameat`, `link`, `linkat`,
+`symlink`, `symlinkat`, `chmod`, `fchmodat`, `chown`, `fchownat`, `lchown`, `truncate`,
+`utimensat`, `statfs`, `__statfs`, `creat` (plus `stat64`/`lstat64`/`fstatat64`/`truncate64` on
+32-bit) — because any entry point left unhooked is a way out of the sandbox.
+A rule table maps guest-visible paths onto per-package directories:
 
 | Guest sees | Real location |
 | --- | --- |
 | `/data/data/<pkg>`, `/data/user/<uid>/<pkg>` | `virtual/users/<uid>/<pkg>` |
 | `/data/user_de/<uid>/<pkg>` | `virtual/users_de/<uid>/<pkg>` |
 | `/data/app/<pkg>` | `virtual/apps/<pkg>` (base APK, splits and `lib/`) |
-| `/storage/emulated/0/Android/data/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>` |
-| `/storage/emulated/0/Android/obb/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/obb/<pkg>` |
+| `/storage/emulated/<n>/**` (the whole storage root) | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/**` |
+| `/storage/emulated/0/Android/data/<pkg>` | `.../virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>` |
+| `/storage/emulated/0/Android/obb/<pkg>` | `.../virtual/<uid>/storage/emulated/<n>/Android/obb/<pkg>` |
 
 The guest's own path is kept verbatim below `virtual/<uid>/`, and every alias of the storage root
-(`/sdcard`, `/mnt/sdcard`, `/storage/self/primary`, `/storage/emulated/<n>`) resolves to the same
-target, so an app that hardcodes any of them writes to one place.
+(`/sdcard`, `/mnt/sdcard`, `/storage/self/primary`, `/mnt/user/<n>/primary`, `/data/media/<n>`,
+`/storage/emulated/<n>`) resolves to the same target, so an app that hardcodes any of them writes to
+one place. Redirecting the **root**, not only `Android/data/<pkg>`, is what makes the virtual user
+directory a real sandbox: an app that opens `/sdcard/DCIM/photo.jpg` reads its own virtual copy
+instead of the device's photo gallery. The sandbox roots (`DCIM`, `Pictures`, `Movies`, `Music`,
+`Documents`, `Download`, `Android/{data,obb,media}`) are created up front, so a listing returns an
+empty directory rather than an error.
 
-The on-disk shape is BlackBox's (`core/env/BEnvironment.java`), not an engine-specific one:
-`data/app/<pkg>` holds `base.apk`, `split/<splitName>.apk`, `lib/*.so` and `package.conf`; the data
-directories hold `files/`, `cache/`, `databases/` and `lib/`. That matters because app code reasons
-about those paths (`getFilesDir().getParentFile()`, `ApplicationInfo.dataDir`) and because the app
-directory is shared between virtual users while the data directories are per user.
+Whitelists keep the engine itself out of the redirect: the host's files/cache/code path, the
+guest's own data dirs, the APK dir, and **only the current user's** sandbox. The shared `virtual/`
+root is deliberately not whitelisted, so a guest that spells out another user's sandbox path is
+redirected back into its own tree.
+
+The private shape mirrors a real install: `apps/<pkg>` holds `base.apk`, `split/<splitName>.apk`,
+`lib/*.so` and `manifest.conf`; the data directories hold `files/`, `cache/`, `databases/` and
+`lib/`. That matters because app code reasons about those paths
+(`getFilesDir().getParentFile()`, `ApplicationInfo.dataDir`) and because the app directory is shared
+between virtual users while the data directories are per user. Builds before the rename used
+`blackbox/data/{app,user,user_de}` and `package.conf`; `migrateFromBlackBoxTree` moves them once and
+`readConf()` still reads the old file name.
 
 Rules are longest-prefix-wins, only apply to absolute paths, and never touch host-owned paths
 (explicit whitelist). `/proc/self/maps` and `/proc/self/cmdline` are redirected to sanitised copies
