@@ -1434,6 +1434,88 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'an engine log tag is not captured'; fi
 }
 
+check_ci_cache() {
+    printf '== CI build caching\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+
+props_path = os.path.join(root, 'gradle.properties')
+props = open(props_path, encoding='utf-8').read() if os.path.exists(props_path) else ''
+
+
+def prop(name):
+    match = re.search(r'^%s\s*=\s*(\S+)' % re.escape(name), props, re.M)
+    return match.group(1) if match else ''
+
+
+# Declared in gradle.properties so local builds behave like CI. Passing them as workflow flags
+# instead would be a second source of truth that drifts.
+for name in ('org.gradle.parallel', 'org.gradle.caching'):
+    value = prop(name)
+    if value != 'true':
+        problems.append('gradle.properties sets %s=%s, expected true'
+                        % (name, value or '<missing>'))
+
+workflow_path = os.path.join(root, '.github/workflows/android.yml')
+workflow = open(workflow_path, encoding='utf-8').read() if os.path.exists(workflow_path) else ''
+if not workflow:
+    problems.append('cannot read .github/workflows/android.yml')
+
+# `cache-enabled` is not an input of gradle/actions/setup-gradle (only cache-disabled,
+# cache-read-only, cache-write-only and friends). Actions only warns about an unknown input, so the
+# line reads as "caching is switched on here" while doing nothing at all.
+if re.search(r'^\s*cache-enabled\s*:', workflow, re.M):
+    problems.append('android.yml passes cache-enabled to setup-gradle, which has no such input '
+                    '(ignored; caching is already on by default)')
+
+if 'gradle/actions/setup-gradle@' not in workflow:
+    problems.append('android.yml never sets up Gradle, so the Gradle User Home is not cached')
+
+# AGP installs the NDK and CMake into the SDK, and the runner discards the SDK afterwards. Without a
+# cache every run pays the download again.
+if 'actions/cache@' not in workflow or 'ANDROID_SDK_ROOT' not in workflow:
+    problems.append('android.yml does not cache the Android native toolchain (ndk/cmake)')
+
+# The NDK cache key is hashed from this file: it declares ndkVersion and the CMake version, so a
+# toolchain bump has to change the key or the cache serves a stale NDK.
+if 'hashFiles(' not in workflow:
+    problems.append('the native toolchain cache is not keyed on a hash of the Gradle files')
+
+# Toolchains alone do not make Gradle faster: the task graph still re-executes. The build cache
+# covers individual tasks, but CMake/NDK objects under .cxx and the AGP intermediates are not
+# reliably restored by it, so the project's own build directories need their own entry.
+for needed in ('reclone/build', 'app/build', '.cxx'):
+    if needed not in workflow:
+        problems.append('android.yml does not cache %s, so native/intermediate outputs are '
+                        'rebuilt from scratch on every run' % needed)
+
+# A GitHub cache entry is immutable. Keyed without anything that changes per run it is written
+# once and then restored unchanged forever; keyed with run_id and no restore-keys it never matches
+# at all. Only the pair behaves like a rolling cache.
+if 'restore-keys' not in workflow:
+    problems.append('android.yml caches build outputs without restore-keys, so an immutable key '
+                    'never matches an earlier run')
+
+# A run that restores nothing looks exactly like one that restored everything. FROM-CACHE lines
+# are the only direct evidence that the build cache is doing its job.
+if 'FROM-CACHE' not in workflow:
+    problems.append('android.yml never reports FROM-CACHE, so a cache miss is indistinguishable '
+                    'from a cache hit')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      parallel + task cache on; Gradle home, NDK/CMake and build outputs restored')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'the CI build cache regressed'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1453,6 +1535,7 @@ check_hidden_api
 check_guest_lifecycle
 check_instrumentation_overrides
 check_log_tags
+check_ci_cache
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"

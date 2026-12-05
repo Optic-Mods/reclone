@@ -124,6 +124,11 @@
 - `TagFilter` decides what is collected: `RCL` always, anything else only after
   `Log.watchTag("Tag")` (trailing `*` = prefix). `LaunchCoordinator.prepare()` watches the guest
   package name; the poller's first tick only records what is already in the buffer (no backfill).
+- **Two log paths, and both must be covered.** A few engine classes still call `android.util.Log`
+  with their own tag, so their lines carry no `RCL` payload. `logcat -s` only emits tags it is
+  handed, and `TagFilter` only keeps tags it accepts, so such a line is invisible twice over and a
+  working subsystem looks like it never ran. `LogcatPoller.ENGINE_TAGS` is the single list both
+  sides consult; `check_log_tags` fails when a source file logs under a tag missing from it.
 - `Log.install(context)` starts the poller in the host process only; guests just log. A failed poll
   degrades to "engine lines only" and is reported by `Log.describe()` / `Log.isPolling()`.
 - The Debug tab subscribes through `VirtualEngine.observeDiagnostics` (backlog once, then each new

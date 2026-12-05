@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+# A newer push to the same ref makes the older run's result irrelevant, and both jobs share one
+# cache key per toolchain. Cancelling the stale run frees the runner instead of finishing a build
+# whose cache entry the newer run is about to overwrite.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   debug-build:
     name: Debug APK
@@ -22,15 +29,79 @@ jobs:
       # android.builder.sdkDownload. Pinning them here only creates a second source of truth that
       # drifts from the Gradle files.
       - uses: android-actions/setup-android@v4
-      - uses: gradle/actions/setup-gradle@v3
+      # AGP installs the NDK (~2.5 GB) and CMake into the SDK the first time it needs them, and the
+      # runner discards the SDK afterwards, so every run without this paid that download again --
+      # it was the largest single cost of the first CI run. The key hashes the file that declares
+      # ndkVersion and the CMake version, so a toolchain bump misses the cache instead of restoring
+      # a stale one. There is deliberately no restore-keys fallback: a stale hit would still have to
+      # download the new toolchain, and keeping only the exact version in the cache stops 2.5 GB
+      # entries piling up against the repo's 10 GB limit.
+      - name: Cache Android native toolchain
+        uses: actions/cache@v4
         with:
-          cache-enabled: true
+          path: |
+            ${{ env.ANDROID_SDK_ROOT }}/ndk
+            ${{ env.ANDROID_SDK_ROOT }}/cmake
+          key: android-native-${{ runner.os }}-${{ hashFiles('reclone/build.gradle') }}
+      # Caching needs no input here: it is on by default. `cache-enabled` is not an input of this
+      # action (the real ones are cache-disabled / cache-read-only / cache-write-only), so it was
+      # silently ignored -- GitHub only warns about unknown inputs. What gets cached is the Gradle
+      # User Home: dependencies, the wrapper distribution, and the local build cache that
+      # org.gradle.caching=true fills, which is what makes task outputs reusable across runs.
+      # Entries are written only from the default branch and read from everywhere else.
+      - uses: gradle/actions/setup-gradle@v4
+      # What setup-gradle does not cover is the project's own build directories. CMake/NDK object
+      # files under .cxx and the AGP intermediates are the slowest, least-cacheable part of this
+      # build, so they get their own entry.
+      #
+      # The key carries github.run_id deliberately. A GitHub cache entry is immutable, so a key
+      # without it would be written once and then restored unchanged forever, pinning stale
+      # outputs. restore-keys falls back to the newest entry with the same Gradle inputs, so each
+      # run restores the most recent state and saves a fresh one; entries are LRU-evicted at 10 GB.
+      - name: Cache Gradle build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            .gradle
+            app/build
+            reclone/build
+            reclone/.cxx
+            virtual-components/build
+          key: gradle-outputs-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
+          restore-keys: |
+            gradle-outputs-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-
+            gradle-outputs-${{ runner.os }}-
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
       - name: Static verification
         run: sh tools/verify_static.sh
       - name: Build debug APK
-        run: ./gradlew :app:assembleDebug
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --console=plain 2>&1 | tee gradle-debug.log
+      # A run that restored nothing looks identical to one that restored everything, so the cache
+      # stays invisible and unmeasurable without this. FROM-CACHE lines are the only direct
+      # evidence that the build cache is actually doing its job.
+      - name: Report Gradle build cache usage
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -f gradle-debug.log ]; then
+            echo "::warning::gradle-debug.log missing; the build never started"
+            exit 0
+          fi
+          executed=$(grep -c '^> Task ' gradle-debug.log || true)
+          cached=$(grep -c 'FROM-CACHE' gradle-debug.log || true)
+          echo "task lines: ${executed}, restored FROM-CACHE: ${cached}"
+          {
+            echo "### Gradle build cache (debug)"
+            echo ""
+            echo "| metric | value |"
+            echo "| --- | --- |"
+            echo "| task lines | ${executed} |"
+            echo "| restored FROM-CACHE | ${cached} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep 'FROM-CACHE' gradle-debug.log || echo "(nothing came from the build cache this run)"
       - name: Verify debug APK signature
         run: |
           set -euo pipefail
@@ -58,13 +129,57 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v4
-      - uses: gradle/actions/setup-gradle@v3
+      # Same key as the debug job, so the two run in parallel and only one of them pays for the
+      # download; the other gets a cache hit. Both saving is harmless, the second is a no-op.
+      - name: Cache Android native toolchain
+        uses: actions/cache@v4
         with:
-          cache-enabled: true
+          path: |
+            ${{ env.ANDROID_SDK_ROOT }}/ndk
+            ${{ env.ANDROID_SDK_ROOT }}/cmake
+          key: android-native-${{ runner.os }}-${{ hashFiles('reclone/build.gradle') }}
+      - uses: gradle/actions/setup-gradle@v4
+      # Same entry the debug job restores: the two jobs share the engine's native outputs, so the
+      # second job to run on a commit reuses what the first one compiled.
+      - name: Cache Gradle build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            .gradle
+            app/build
+            reclone/build
+            reclone/.cxx
+            virtual-components/build
+          key: gradle-outputs-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-${{ github.run_id }}
+          restore-keys: |
+            gradle-outputs-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}-
+            gradle-outputs-${{ runner.os }}-
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease --console=plain 2>&1 | tee gradle-release.log
+      - name: Report Gradle build cache usage
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -f gradle-release.log ]; then
+            echo "::warning::gradle-release.log missing; build did not start"
+            exit 0
+          fi
+          executed=$(grep -c '^> Task ' gradle-release.log || true)
+          cached=$(grep -c 'FROM-CACHE' gradle-release.log || true)
+          echo "executed: ${executed} task line(s), restored FROM-CACHE: ${cached}"
+          {
+            echo "### Gradle build cache (release)"
+            echo ""
+            echo "| metric | value |"
+            echo "| --- | --- |"
+            echo "| task lines | ${executed} |"
+            echo "| FROM-CACHE | ${cached} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep 'FROM-CACHE' gradle-release.log || echo "(nothing came from the build cache this run)"
       - name: Verify release APK signature
         run: |
           set -euo pipefail
