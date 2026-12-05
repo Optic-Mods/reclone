@@ -52,9 +52,50 @@ object VirtualStorage {
     @JvmStatic
     fun layout(context: Context, packageName: String, userId: Int): VirtualPackageLayout =
         VirtualPackageLayout(
-            root = VirtualPackageLayout.rootFor(context.cacheDir),
+            root = privateRoot(context),
             externalRoot = hostExternalRoot(context),
             userId = userId,
-            packageName = packageName
+            packageName = packageName,
+            emulatedUser = emulatedUserId()
+        )
+
+    /**
+     * The Android user the host process runs as: `0` normally, `10` in a work profile.
+     *
+     * The guest is shown `/storage/emulated/<n>` with this number, so its on-disk tree keeps the
+     * same number. Unparseable (a vendor build with an odd path) falls back to `0`.
+     */
+    @JvmStatic
+    fun emulatedUserId(): Int {
+        val path = Environment.getExternalStorageDirectory()?.name ?: return 0
+        return path.toIntOrNull() ?: 0
+    }
+
+    /** The engine's private root, `<host data>/virtual`. */
+    @JvmStatic
+    fun privateRoot(context: Context): File = VirtualPackageLayout.rootFor(context.cacheDir)
+
+    /**
+     * The private root of builds before the rename: `<host data>/blackbox`.
+     *
+     * Only the migration reads this; nothing may write there again.
+     */
+    @JvmStatic
+    fun legacyBlackBoxRoot(context: Context): File =
+        File(context.cacheDir.parentFile ?: context.cacheDir,
+            VirtualPackageLayout.LEGACY_BLACKBOX_DIR)
+
+    /**
+     * Moves a `blackbox/` tree written by an earlier build into the current layout.
+     *
+     * @return `true` when there is nothing left to migrate
+     */
+    @JvmStatic
+    fun migrateLegacyTree(context: Context): Boolean =
+        VirtualPackageLayout.migrateFromBlackBoxTree(
+            legacyBlackBoxRoot(context),
+            privateRoot(context),
+            hostExternalRoot(context),
+            emulatedUserId()
         )
 }

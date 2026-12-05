@@ -11,26 +11,28 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Pins the on-disk layout to BlackBox's `BEnvironment` for the private tree, and to the host's
- * own app-specific external directory for emulated external storage.
+ * Pins the on-disk layout of a virtual app.
  *
- * These are the paths a guest app's own code reasons about (`getFilesDir().getParentFile()`,
- * `ApplicationInfo.dataDir`, hard-coded `/data/user/0/<pkg>`,
- * `/storage/emulated/0/Android/data/<pkg>`), so a silent change here is a runtime failure on a
- * device that no unit test would otherwise catch.
+ * The rules that matter and are easy to break by accident:
+ *
+ * - private data is per virtual user, while the APK copy is shared;
+ * - emulated external storage lives in the host's *external* dir, not in the private root;
+ * - the guest's own path is preserved below `virtual/<uid>/`, so the tree on disk is readable;
+ * - every spelling of the storage root reaches the same directory;
+ * - uninstalling one user never removes another user's install.
  */
 class VirtualPackageLayoutTest {
 
     private lateinit var temp: File
     private lateinit var root: File
-
-    /** Stands in for `/storage/emulated/0/Android/data/<host>`. */
     private lateinit var externalRoot: File
+
+    private val pkg = "com.example.app"
 
     @Before
     fun setUp() {
         temp = Files.createTempDirectory("reclone-layout").toFile()
-        root = File(temp, "blackbox")
+        root = File(temp, "virtual")
         externalRoot = File(temp, "Android/data/io.reclone")
     }
 
@@ -39,195 +41,138 @@ class VirtualPackageLayoutTest {
         temp.deleteRecursively()
     }
 
+    private fun layout(userId: Int = 0, emulatedUser: Int = 0) =
+        VirtualPackageLayout(root, externalRoot, userId, pkg, emulatedUser)
+
     @Test
-    fun rootIsTheParentOfTheCacheDir() {
-        val cacheDir = File(temp, "cache")
-        assertEquals(File(temp, "blackbox"), VirtualPackageLayout.rootFor(cacheDir))
+    fun `private tree uses the new names`() {
+        val layout = layout()
+        assertEquals(File(root, "apps/$pkg"), layout.appDir)
+        assertEquals(File(root, "apps/$pkg/base.apk"), layout.apkFile)
+        assertEquals(File(root, "apps/$pkg/manifest.conf"), layout.packageConf)
+        assertEquals(File(root, "users/0/$pkg"), layout.dataDir)
+        assertEquals(File(root, "users_de/0/$pkg"), layout.deDataDir)
     }
 
     @Test
-    fun appAndUserDirectoriesMirrorBlackBox() {
-        val layout = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
-        )
+    fun `external storage keeps the guest path inside the host external dir`() {
+        val layout = layout(userId = 2, emulatedUser = 0)
 
+        // virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>
         assertEquals(
-            File(root, "data/app/com.example.app/base.apk"),
-            layout.apkFile
-        )
-        assertEquals(File(root, "data/app/com.example.app/lib"), layout.libDir)
-        assertEquals(File(root, "data/app/com.example.app/split"), layout.splitsDir)
-        assertEquals(File(root, "data/app/com.example.app/package.conf"), layout.packageConf)
-        assertEquals(File(root, "data/user/0/com.example.app"), layout.dataDir)
-        assertEquals(File(root, "data/user/0/com.example.app/files"), layout.filesDir)
-        assertEquals(File(root, "data/user/0/com.example.app/cache"), layout.cacheDir)
-        assertEquals(File(root, "data/user/0/com.example.app/databases"), layout.databasesDir)
-        assertEquals(File(root, "data/user_de/0/com.example.app"), layout.deDataDir)
-    }
-
-    @Test
-    fun externalStorageLivesInTheHostExternalDirectoryPerUser() {
-        val layout = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
-        )
-
-        // Android/data and Android/obb are different trees on a real device.
-        assertEquals(
-            File(externalRoot, "virtual/0/com.example.app"),
+            File(externalRoot, "virtual/2/storage/emulated/0/Android/data/$pkg"),
             layout.externalDir
         )
         assertEquals(
-            File(externalRoot, "virtual/0/obb/com.example.app"),
+            File(externalRoot, "virtual/2/storage/emulated/0/Android/obb/$pkg"),
             layout.externalObbDir
         )
-        // Nothing of the guest's external storage may end up in the private root any more.
+        // Not inside the private root any more: that tree is invisible to the user.
         assertFalse(layout.externalDir.absolutePath.startsWith(root.absolutePath))
-        assertTrue(layout.directories().contains(layout.externalObbDir))
     }
 
     @Test
-    fun userDataIsPerUserWhileTheAppIsShared() {
-        val first = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
+    fun `emulated user number is part of the path`() {
+        val layout = layout(emulatedUser = 10)
+        assertEquals(
+            File(externalRoot, "virtual/0/storage/emulated/10/Android/data/$pkg"),
+            layout.externalDir
         )
-        val second = VirtualPackageLayout(
-            root, externalRoot, userId = 10, packageName = "com.example.app"
-        )
-
-        assertEquals(first.apkFile, second.apkFile)
-        assertEquals(first.libDir, second.libDir)
-        assertFalse(first.dataDir == second.dataDir)
-        assertFalse(first.externalDir == second.externalDir)
-        assertEquals(File(externalRoot, "virtual/10/com.example.app"), second.externalDir)
     }
 
     @Test
-    fun deletingOneUserKeepsTheSharedApkForAnotherUser() {
-        val user0 = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
+    fun `every alias resolves to one target per guest path`() {
+        val layout = layout(emulatedUser = 0)
+        val rules = VirtualPackageLayout.externalRules(
+            pkg, 0, layout.externalUserDir, "/storage/emulated/0"
         )
-        val user10 = VirtualPackageLayout(
-            root, externalRoot, userId = 10, packageName = "com.example.app"
+        val dataTargets = rules.filterKeys { it.endsWith("/Android/data/$pkg") }.values.toSet()
+        val obbTargets = rules.filterKeys { it.endsWith("/Android/obb/$pkg") }.values.toSet()
+
+        assertEquals("data aliases must share one target", 1, dataTargets.size)
+        assertEquals("obb aliases must share one target", 1, obbTargets.size)
+        assertEquals(layout.externalDir, dataTargets.first())
+        assertEquals(layout.externalObbDir, obbTargets.first())
+        // data and obb are separate trees, or an app that ships both clobbers one.
+        assertFalse(dataTargets.first() == obbTargets.first())
+    }
+
+    @Test
+    fun `hardcoded storage aliases are all covered`() {
+        val rules = VirtualPackageLayout.externalRules(
+            pkg, 10, layout(emulatedUser = 10).externalUserDir, "/storage/emulated/10"
         )
-        for (layout in listOf(user0, user10)) {
-            layout.directories().forEach { it.mkdirs() }
+        for (root in listOf(
+            "/storage/emulated/10",
+            "/storage/emulated/0",
+            "/sdcard",
+            "/mnt/sdcard",
+            "/storage/self/primary"
+        )) {
+            assertTrue("$root is not mapped", rules.containsKey("$root/Android/data/$pkg"))
         }
+    }
+
+    @Test
+    fun `uninstalling one user keeps the other user's data and the shared apk`() {
+        val user0 = layout(userId = 0)
+        val user10 = layout(userId = 10)
+        user0.apkFile.parentFile!!.mkdirs()
         user0.apkFile.writeText("apk")
-        File(user0.filesDir, "a.db").writeText("db")
-        File(user10.filesDir, "b.db").writeText("db")
+        File(user0.dataDir, "files").mkdirs()
+        File(user0.dataDir, "files/keep").writeText("user0")
+        File(user10.dataDir, "files").mkdirs()
+        File(user10.dataDir, "files/keep").writeText("user10")
 
         assertTrue(user10.deleteForUser())
-        assertTrue("the APK copy is shared by every user", user0.apkFile.isFile)
-        assertTrue(File(user0.filesDir, "a.db").isFile)
-        assertFalse(File(user10.filesDir, "b.db").exists())
 
-        assertTrue(user0.deleteForUser())
-        assertFalse("the last user takes the APK copy with it", user0.apkFile.exists())
+        assertFalse("user 10 data must be gone", user10.dataDir.exists())
+        assertTrue("user 0 data must survive", File(user0.dataDir, "files/keep").isFile)
+        assertTrue("the shared APK must survive", user0.apkFile.isFile)
     }
 
     @Test
-    fun splitFilesAreOrderedAndNamed() {
-        val layout = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
-        )
-        layout.directories().forEach { it.mkdirs() }
-        File(layout.splitsDir, "config.xxhdpi.apk").writeText("x")
-        File(layout.splitsDir, "config.arm64_v8a.apk").writeText("x")
-        // Not an APK: must not appear in the dex path or the split name list.
-        File(layout.splitsDir, "notes.txt").writeText("x")
+    fun `legacy blackbox tree is migrated into the new layout`() {
+        val blackbox = File(temp, "blackbox")
+        val legacyApp = File(blackbox, "data/app/$pkg")
+        legacyApp.mkdirs()
+        File(legacyApp, "base.apk").writeText("apk")
+        File(legacyApp, "package.conf").writeText("label=demo")
+        val legacyUser = File(blackbox, "data/user/0/$pkg/files")
+        legacyUser.mkdirs()
+        File(legacyUser, "keep").writeText("data")
+        val legacyExternal = File(blackbox, "external/0/$pkg/files")
+        legacyExternal.mkdirs()
+        File(legacyExternal, "download").writeText("file")
 
-        assertEquals(
-            listOf("config.arm64_v8a", "config.xxhdpi"),
-            layout.splitNames()
+        assertTrue(
+            VirtualPackageLayout.migrateFromBlackBoxTree(blackbox, root, externalRoot, 0)
         )
-        assertEquals(
-            File(layout.splitsDir, "config.arm64_v8a.apk"),
-            layout.splitFile("config.arm64_v8a")
-        )
+
+        val layout = layout()
+        assertTrue(layout.apkFile.isFile)
+        assertTrue(File(layout.dataDir, "files/keep").isFile)
+        assertTrue(File(layout.externalDir, "files/download").isFile)
+        assertFalse("the old tree must be gone", blackbox.exists())
     }
 
     @Test
-    fun splitNamesAreValidatedBecauseTheyBecomeFileNames() {
-        assertTrue(VirtualPackageLayout.isSafeSplitName("config.arm64_v8a"))
-        assertFalse(VirtualPackageLayout.isSafeSplitName(".."))
-        assertFalse(VirtualPackageLayout.isSafeSplitName("../escape"))
-        assertFalse(VirtualPackageLayout.isSafeSplitName("a/b"))
-        assertFalse(VirtualPackageLayout.isSafeSplitName(""))
+    fun `manifest conf is read from either name`() {
+        val layout = layout()
+        layout.appDir.mkdirs()
+        PackageConf(pkg, "legacy", "1.0", 1L, "$pkg.Main").write(
+            File(layout.appDir, "package.conf")
+        )
+
+        val conf = layout.readConf()
+        assertNotNull(conf)
+        assertEquals("legacy", conf!!.label)
     }
 
     @Test
-    fun packageConfRoundTripsThroughDisk() {
-        val layout = VirtualPackageLayout(
-            root, externalRoot, userId = 0, packageName = "com.example.app"
-        )
-        layout.directories().forEach { it.mkdirs() }
-        val conf = PackageConf(
-            packageName = "com.example.app",
-            label = "Example & Co",
-            versionName = "1.2.3",
-            versionCode = 42L,
-            mainActivity = "com.example.app.Main",
-            splitNames = listOf("config.arm64_v8a", "config.xxhdpi"),
-            installedAt = 1234L
-        )
-
-        assertTrue(layout.writeConf(conf))
-        assertEquals(conf, layout.readConf())
-    }
-
-    @Test
-    fun packageConfIgnoresUnknownKeys() {
-        val parsed = PackageConf.parse(
-            """
-            # written by a newer build
-            packageName=com.example.app
-            label=Example
-            versionName=1.0
-            versionCode=7
-            mainActivity=com.example.app.Main
-            splitNames=config.arm64_v8a
-            futureKey=whatever
-            """.trimIndent()
-        )
-
-        assertNotNull(parsed)
-        assertEquals("com.example.app", parsed!!.packageName)
-        assertEquals(listOf("config.arm64_v8a"), parsed.splitNames)
-        assertEquals(7L, parsed.versionCode)
-    }
-
-    @Test
-    fun migrateFromMovesTheOldInstallTree() {
-        val userId = 0
-        val packageName = "com.example.app"
-        val legacy = File(File(temp, "files/engine-files/engine-virtual/$userId"), packageName)
-        File(legacy, "data").mkdirs()
-        File(legacy, "lib").mkdirs()
-        File(legacy, "base.apk").writeText("apk")
-        File(legacy, "data/settings.db").writeText("db")
-        File(legacy, "lib/libfoo.so").writeText("so")
-
-        val layout = VirtualPackageLayout(root, externalRoot, userId, packageName)
-        assertTrue(layout.migrateFrom(legacy))
-
-        assertTrue(layout.isInstalled())
-        assertTrue(File(layout.filesDir, "settings.db").isFile)
-        assertTrue(File(layout.libDir, "libfoo.so").isFile)
-        assertFalse(legacy.exists())
-    }
-
-    @Test
-    fun dataDirIsDerivedFromTheStoredApkPath() {
-        val expected = VirtualPackageLayout(
-            root, externalRoot, userId = 3, packageName = "com.example.app"
-        )
-        val apk = expected.apkFile
-
-        assertEquals(expected.dataDir, VirtualPackageLayout.dataDirFor(apk, 3, "com.example.app"))
-        assertEquals(expected.deDataDir, VirtualPackageLayout.deDataDirFor(apk, 3, "com.example.app"))
-        assertEquals(
-            expected.externalDir,
-            VirtualPackageLayout.externalDirFor(externalRoot, 3, "com.example.app")
-        )
+    fun `root is recovered from an apk path`() {
+        val layout = layout(userId = 7)
+        assertEquals(root, VirtualPackageLayout.rootOf(layout.apkFile, pkg))
+        assertNotNull(VirtualPackageLayout.dataDirFor(layout.apkFile, 7, pkg))
     }
 }

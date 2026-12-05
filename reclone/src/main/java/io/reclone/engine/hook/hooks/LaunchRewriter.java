@@ -71,14 +71,12 @@ public final class LaunchRewriter {
         if (replacement == null) {
             return false;
         }
-        ActivityInfo info = environment.activityInfoFor(replacement.getComponent().getClassName());
-        if (info == null) {
-            Log.w(TAG, "no ActivityInfo for " + replacement.getComponent());
-            return false;
-        }
+        // The record keeps the proxy component and its ActivityInfo on purpose: the framework
+        // builds a LoadedApk and a ContextImpl from them, and a guest package name in there makes
+        // every system service reject the caller against the real (host) UID. The guest class is
+        // carried in the intent instead and instantiated by the guest Instrumentation.
         QuietReflector.setField(record, "intent", replacement);
-        QuietReflector.setField(record, "activityInfo", info);
-        Log.i(TAG, "launching guest activity " + replacement.getComponent());
+        Log.i(TAG, "launching guest activity " + VirtualLaunchExtras.guestActivity(replacement));
         return true;
     }
 
@@ -104,15 +102,11 @@ public final class LaunchRewriter {
             if (replacement == null) {
                 continue;
             }
-            ActivityInfo info =
-                    environment.activityInfoFor(replacement.getComponent().getClassName());
-            if (info == null) {
-                Log.w(TAG, "no ActivityInfo for " + replacement.getComponent());
-                continue;
-            }
+            // Same as the pre-P path: the launch item keeps the host proxy identity, and the
+            // guest class travels in the intent extra.
             io.reclone.engine.hook.QuietReflector.setField(item, "mIntent", replacement);
-            io.reclone.engine.hook.QuietReflector.setField(item, "mInfo", info);
-            Log.i(TAG, "launching guest activity " + replacement.getComponent());
+            Log.i(TAG, "launching guest activity "
+                    + VirtualLaunchExtras.guestActivity(replacement));
             rewritten = true;
         }
         return rewritten;
@@ -137,7 +131,9 @@ public final class LaunchRewriter {
             return null;
         }
         Intent replacement = new Intent(source);
-        replacement.setComponent(new ComponentName(environment.packageName(), activityClass));
+        // Deliberately NOT `setComponent(guest)`: see the comment in {@link #rewriteTransaction}.
+        VirtualLaunchExtras.decorate(replacement, environment.packageName(), activityClass,
+                VirtualLaunchExtras.sessionId(source), VirtualLaunchExtras.slot(source));
         return replacement;
     }
 }

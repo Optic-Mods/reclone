@@ -37,8 +37,8 @@ import io.reclone.engine.diagnostics.Log;
  * Copies the APK set of a virtual app into engine-owned storage and extracts the metadata the
  * guest runtime needs (launch component, requested permissions, label, version, splits).
  *
- * <p>The layout is BlackBox's (`VirtualPackageLayout`): the app lives in `blackbox/data/app/<pkg>`
- * and the guest data in `blackbox/data/user/<uid>/<pkg>`. A virtual app is only considered
+ * <p>The layout is ours (`VirtualPackageLayout`): the app lives in `virtual/apps/<pkg>` and the
+ * guest data in `virtual/users/<uid>/<pkg>`. A virtual app is only considered
  * installed once `base.apk` exists under {@link VirtualPackageLayout#getApkFile()} and can be
  * parsed again from there. Every failure path removes the partially written directory, so a broken
  * install is never left behind and never becomes launchable.
@@ -65,7 +65,7 @@ public final class VirtualPackageInstaller {
         this.root = VirtualPackageLayout.rootFor(context.getCacheDir());
     }
 
-    /** `blackbox/` — exposed so the engine can migrate records from the old layout. */
+    /** The engine's private root (`<host data>/virtual`), used to migrate old records. */
     public File root() {
         return root;
     }
@@ -104,7 +104,7 @@ public final class VirtualPackageInstaller {
         }
         if (source instanceof InstallSource.ApkUri) {
             InstallSource.ApkUri apkUri = (InstallSource.ApkUri) source;
-            return installApkUri(apkUri.getUri(), apkUri.getSplitUris(), userId);
+            return installApkUri(apkUri.getUri(), apkUri.getSplitUris(), apkUri.getObbUri(), userId);
         }
         return new InstallOutcome(false, "Unsupported install source");
     }
@@ -179,10 +179,11 @@ public final class VirtualPackageInstaller {
             }
         }
         String launcher = launcherComponentForInstalledPackage(packageName);
-        return copyIntoPlace(packageName, userId, apk, splits, launcher);
+        return copyIntoPlace(packageName, userId, apk, splits, launcher, null);
     }
 
-    private InstallOutcome installApkUri(String uriString, List<String> splitUris, int userId) {
+    private InstallOutcome installApkUri(
+            String uriString, List<String> splitUris, String obbUriString, int userId) {
         List<File> temporaries = new ArrayList<>();
         File base;
         try {
@@ -211,7 +212,17 @@ public final class VirtualPackageInstaller {
             if (packageName == null) {
                 return new InstallOutcome(false, "File is not a valid APK");
             }
-            return copyIntoPlace(packageName, userId, base, splits, "");
+            File obb = null;
+            if (obbUriString != null && !obbUriString.isEmpty()) {
+                obb = materialize(obbUriString, "obb", temporaries);
+                if (obb == null || !obb.isFile() || obb.length() == 0L) {
+                    // A missing expansion is not fatal: the app installs, it just cannot use the
+                    // assets the OBB was supposed to carry.
+                    Log.w(TAG, "the OBB expansion of " + packageName + " could not be read");
+                    obb = null;
+                }
+            }
+            return copyIntoPlace(packageName, userId, base, splits, "", obb);
         } finally {
             for (File temporary : temporaries) {
                 deleteRecursively(temporary);
@@ -251,7 +262,8 @@ public final class VirtualPackageInstaller {
             int userId,
             File sourceApk,
             List<SplitSource> splits,
-            String launcher) {
+            String launcher,
+            File obbFile) {
         if (!VirtualPackageLayout.Companion.isSafePackageName(packageName)) {
             return new InstallOutcome(false, "Invalid package name");
         }
@@ -311,6 +323,17 @@ public final class VirtualPackageInstaller {
         if (!splitNames.isEmpty()) {
             Log.i(TAG, "copied " + splitNames.size() + " split(s) for " + packageName
                     + ": " + join(splitNames));
+        }
+
+        if (obbFile != null) {
+            // Android's own naming, which is where an app looks for its expansion file.
+            String obbName = "main." + metadata.getVersionCode() + "." + packageName + ".obb";
+            File obbTarget = new File(layout.getExternalObbDir(), obbName);
+            if (copyApk(obbFile, obbTarget)) {
+                Log.i(TAG, "placed OBB expansion " + obbName);
+            } else {
+                Log.w(TAG, "could not place the OBB expansion of " + packageName);
+            }
         }
 
         if (!layout.isInstalled()) {
@@ -674,6 +697,10 @@ public final class VirtualPackageInstaller {
 
         String getPackageName() {
             return packageName;
+        }
+
+        long getVersionCode() {
+            return versionCode;
         }
     }
 }

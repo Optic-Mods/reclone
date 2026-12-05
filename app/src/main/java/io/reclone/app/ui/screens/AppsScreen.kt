@@ -13,9 +13,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +60,10 @@ import io.reclone.engine.api.VirtualAppInfo
 fun AppsScreen(
     apps: List<VirtualAppInfo>,
     loaded: Boolean,
+    users: List<Int>,
+    activeUserId: Int,
+    onSelectUser: (Int) -> Unit,
+    onAddUser: () -> Unit,
     onLaunch: (String) -> Unit,
     onStop: (String) -> Unit,
     onClearData: (String) -> Unit,
@@ -67,6 +78,12 @@ fun AppsScreen(
     val visible = remember(apps, query) { filterApps(apps, query) }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        UserSwitcher(
+            users = users,
+            activeUserId = activeUserId,
+            onSelectUser = onSelectUser,
+            onAddUser = onAddUser
+        )
         SearchField(
             query = query,
             onQueryChange = { query = it },
@@ -154,6 +171,41 @@ fun AppsScreen(
             },
             onDismiss = { uninstallTarget = null }
         )
+    }
+}
+
+/**
+ * One chip per virtual user plus a "new user" action; the active user is highlighted.
+ *
+ * A device can host several independent virtual profiles, and each one owns its own copy of an
+ * app's data and external storage, so the switcher is the only way to reach them.
+ */
+@Composable
+private fun UserSwitcher(
+    users: List<Int>,
+    activeUserId: Int,
+    onSelectUser: (Int) -> Unit,
+    onAddUser: () -> Unit
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = Spacing.md),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
+        rowItems(items = users, key = { it }) { userId ->
+            FilterChip(
+                selected = userId == activeUserId,
+                onClick = { onSelectUser(userId) },
+                label = { Text(stringResource(R.string.user_chip, userId)) }
+            )
+        }
+        item {
+            AssistChip(
+                onClick = onAddUser,
+                label = { Text(stringResource(R.string.add_user)) },
+                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) }
+            )
+        }
     }
 }
 

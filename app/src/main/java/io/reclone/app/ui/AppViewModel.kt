@@ -1,6 +1,7 @@
 package io.reclone.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import io.reclone.app.data.AppRepository
@@ -26,6 +27,10 @@ import kotlinx.coroutines.flow.update
  */
 data class UiState(
     val apps: List<VirtualAppInfo> = emptyList(),
+    /** Virtual users that exist; the Apps tab renders one chip per entry. */
+    val users: List<Int> = listOf(AppRepository.DEFAULT_USER_ID),
+    /** The user the UI is currently acting as. */
+    val activeUserId: Int = AppRepository.DEFAULT_USER_ID,
     val info: EngineInfo? = null,
     val configuration: EngineConfiguration = EngineConfiguration(),
     val loaded: Boolean = false
@@ -40,7 +45,10 @@ data class UiState(
  * `Toast` messages) is a [SharedFlow] consumed by the snackbar host.
  */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = AppRepository(ReClone.engine())
+    private val repository = AppRepository(
+        ReClone.engine(),
+        application.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    )
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -107,9 +115,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val apps = repository.apps()
         val info = repository.info()
         val configuration = repository.configuration()
+        val activeUserId = repository.activeUserId
+        // The active user is always shown, even before its first app is installed: otherwise a
+        // freshly created user would be invisible in the switcher until something was added to it.
+        val users = (repository.users() + activeUserId).distinct().sorted()
         _state.update {
-            it.copy(apps = apps, info = info, configuration = configuration, loaded = true)
+            it.copy(
+                apps = apps,
+                users = users,
+                activeUserId = activeUserId,
+                info = info,
+                configuration = configuration,
+                loaded = true
+            )
         }
+    }
+
+    /** Switches which virtual user the whole UI acts as. */
+    fun switchUser(userId: Int) {
+        if (userId == repository.activeUserId) return
+        repository.activeUserId = userId
+        refresh()
+        _messages.tryEmit("Showing user $userId")
+    }
+
+    /** Creates the next virtual user and switches to it; apps are added afterwards. */
+    fun addUser() {
+        val next = (repository.users() + repository.activeUserId).maxOrNull()?.plus(1) ?: 1
+        repository.activeUserId = next
+        refresh()
+        _messages.tryEmit("User $next created; add an app to it")
     }
 
     fun addHostApp(packageName: String) {
@@ -216,5 +251,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         /** ~500 KB of text, roughly the engine's own 4000-line ring once formatted. */
         const val MAX_DIAGNOSTICS_CHARS = 512 * 1024
+
+        /** UI preferences: which virtual user the app was last acting as. */
+        const val PREFERENCES_NAME = "reclone_ui"
     }
 }

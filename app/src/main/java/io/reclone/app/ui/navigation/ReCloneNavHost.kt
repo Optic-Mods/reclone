@@ -51,6 +51,10 @@ fun ReCloneNavHost(
             AppsScreen(
                 apps = state.apps,
                 loaded = state.loaded,
+                users = state.users,
+                activeUserId = state.activeUserId,
+                onSelectUser = viewModel::switchUser,
+                onAddUser = viewModel::addUser,
                 onLaunch = viewModel::launch,
                 onStop = viewModel::stop,
                 onClearData = viewModel::clearData,

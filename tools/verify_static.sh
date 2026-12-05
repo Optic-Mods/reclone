@@ -809,6 +809,76 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'guest slot identity is inconsistent'; fi
 }
 
+check_storage_layout() {
+    printf '== Virtual storage layout\n'
+    python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+problems = []
+
+
+def read(rel):
+    with open(os.path.join(root, rel), encoding='utf-8') as handle:
+        return handle.read()
+
+
+# Only the migration code may name the pre-rename tree. Any other source file naming it as a path
+# means a new install can land in the old layout again.
+migration_files = {
+    'reclone/src/main/java/io/reclone/engine/install/VirtualPackageLayout.kt',
+    'reclone/src/main/java/io/reclone/engine/install/VirtualStorage.kt',
+    'reclone/src/main/java/io/reclone/engine/ReCloneEngine.kt',
+}
+
+legacy = re.compile(r'blackbox/|/blackbox', re.IGNORECASE)
+for directory in ('reclone/src/main/java', 'app/src/main/java'):
+    for base, _, files in os.walk(os.path.join(root, directory)):
+        for name in files:
+            if not name.endswith(('.java', '.kt')):
+                continue
+            path = os.path.join(base, name)
+            relative = os.path.relpath(path, root)
+            if relative in migration_files:
+                continue
+            with open(path, encoding='utf-8') as handle:
+                if legacy.search(handle.read()):
+                    problems.append('%s builds a legacy blackbox path' % relative)
+
+layout = read('reclone/src/main/java/io/reclone/engine/install/VirtualPackageLayout.kt')
+# The guest's own path is preserved below virtual/<uid>/: storage/emulated/<n>/Android/{data,obb}.
+for needle in ('STORAGE_DIR', 'EMULATED_DIR', 'externalUserDirFor(', 'externalRules('):
+    if needle not in layout:
+        problems.append('VirtualPackageLayout lost %s' % needle)
+for needle in ('"$ANDROID_DIR/$DATA_DIR/', '"$ANDROID_DIR/$OBB_DIR/'):
+    if needle not in layout:
+        problems.append('VirtualPackageLayout no longer maps %s' % needle)
+if 'emulatedUser' not in layout:
+    problems.append('VirtualPackageLayout ignores the emulated user in its paths')
+
+storage = read('reclone/src/main/java/io/reclone/engine/install/VirtualStorage.kt')
+if 'emulatedUser = emulatedUserId()' not in storage:
+    problems.append('VirtualStorage does not pass the emulated user to the layout')
+
+guest = read('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestRuntime.java')
+if 'VirtualPackageLayout.externalRules(' not in guest:
+    problems.append('GuestRuntime does not use the single alias table')
+# Aliases must stay in that one table; a hardcoded one would drift and write elsewhere.
+for alias in ('"/sdcard/Android', '"/mnt/sdcard', '"/storage/self/primary'):
+    if alias in guest:
+        problems.append('GuestRuntime hardcodes the %s storage alias' % alias)
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      guest path preserved under virtual/<uid>/storage/emulated/<n>')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'virtual storage layout drifted'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -821,6 +891,7 @@ check_readonly_apk
 check_sources
 check_permissions
 check_launch_ids
+check_storage_layout
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
 [ "$FAILURES" -eq 0 ]

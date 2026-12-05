@@ -2,20 +2,31 @@ package io.reclone.engine.runtime.guest;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Bundle;
 
 import io.reclone.engine.diagnostics.Log;
 import io.reclone.engine.hook.QuietReflector;
+import io.reclone.engine.virtual.VirtualLaunchExtras;
 
 /**
  * Instrumentation that creates guest activities with the guest classloader and resources.
  *
- * <p>The framework instantiates activities through {@code Instrumentation.newActivity}, so this is
- * the single place where "the class comes from the virtual APK, not from the host" is enforced.
- * Lifecycle calls also apply the guest resources and theme before {@code onCreate}, which is why
- * guest layouts inflate with guest dimensions and styles.
+ * <p>The launch record itself stays host-identified (it keeps the proxy component and its
+ * {@code ActivityInfo}), because the framework derives the process package — and with it the
+ * caller identity every system service validates against the real UID — from that record. Putting
+ * the guest package there made {@code AppOpsManager.checkPackage} reject every provider call with
+ * "Package &lt;guest&gt; does not belong to &lt;host uid&gt;". The guest activity class therefore
+ * travels in the intent extra and is instantiated here instead.
+ *
+ * <p>Once the framework has attached the activity (which is where the window and its settings are
+ * created, under the host identity), the activity's base context is swapped for the guest one: app
+ * code then sees the guest package, resources and data directories, while {@code getContentResolver},
+ * {@code getOpPackageName} and {@code getAttributionSource} keep delegating to the host base, so
+ * system calls still carry the identity the system expects.
  *
  * <p>Every override degrades to the stock behaviour when the guest environment is not ready, so a
  * failed bootstrap produces a working (if less virtualized) activity rather than a crash.
@@ -35,11 +46,17 @@ public class GuestInstrumentation extends Instrumentation {
     public Activity newActivity(ClassLoader cl, String className, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         GuestEnvironment environment = GuestEnvironment.Holder.get();
-        ClassLoader loader = cl;
-        if (environment != null && environment.isReady() && isGuestIntent(intent, environment)) {
-            loader = environment.classLoader();
+        if (environment != null && environment.isReady() && isVirtualLaunch(intent, environment)) {
+            String guestClass = VirtualLaunchExtras.guestActivity(intent);
+            if (guestClass == null || guestClass.isEmpty()) {
+                guestClass = environment.launchActivityClassName();
+            }
+            if (guestClass != null && !guestClass.isEmpty()) {
+                return super.newActivity(environment.classLoader(), guestClass, intent);
+            }
+            Log.w(TAG, "virtual launch without a guest activity class; using " + className);
         }
-        return super.newActivity(loader, className, intent);
+        return super.newActivity(cl, className, intent);
     }
 
     @Override
@@ -54,17 +71,24 @@ public class GuestInstrumentation extends Instrumentation {
         super.callActivityOnNewIntent(activity, intent);
     }
 
-    private boolean isGuestIntent(Intent intent, GuestEnvironment environment) {
-        if (intent == null || intent.getComponent() == null) {
+    /** True when this launch is a proxy launch for this guest, in any of the shapes it can take. */
+    private boolean isVirtualLaunch(Intent intent, GuestEnvironment environment) {
+        if (intent == null) {
             return false;
         }
-        return environment.packageName().equals(intent.getComponent().getPackageName());
+        String guestActivity = VirtualLaunchExtras.guestActivity(intent);
+        if (guestActivity != null && !guestActivity.isEmpty()) {
+            return true;
+        }
+        ComponentName component = intent.getComponent();
+        return component != null && environment.isProxyComponent(component);
     }
 
     /**
-     * Swaps in the guest resources and theme before the activity's own {@code onCreate} runs.
-     * {@code mResources} lives on {@code ContextThemeWrapper}; if a release renames it, the
-     * activity still runs with host resources instead of failing.
+     * Gives the activity the guest's identity without changing the process identity.
+     *
+     * <p>{@code mBase} lives on {@code ContextThemeWrapper}; if a release renames it, the activity
+     * still runs with host paths instead of failing, which is why nothing here throws.
      */
     private void applyGuestConfiguration(Activity activity) {
         GuestEnvironment environment = GuestEnvironment.Holder.get();
@@ -72,6 +96,10 @@ public class GuestInstrumentation extends Instrumentation {
             return;
         }
         try {
+            Context guestContext = environment.guestContext();
+            if (guestContext != null) {
+                QuietReflector.setField(activity, "mBase", guestContext);
+            }
             Resources resources = environment.resources();
             if (resources != null) {
                 QuietReflector.setField(activity, "mResources", resources);

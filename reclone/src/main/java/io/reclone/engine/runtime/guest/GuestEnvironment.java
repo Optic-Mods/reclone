@@ -52,6 +52,15 @@ public interface GuestEnvironment {
     /** Class name of the declared proxy activity living in this guest process. */
     String proxyActivityClassName();
 
+    /**
+     * The guest {@code Context} handed to activities and the guest {@code Application}.
+     *
+     * <p>It reports the guest package, resources and data dirs, while every system-facing call
+     * ({@code getContentResolver}, {@code getOpPackageName}, {@code getAttributionSource}) delegates
+     * to the host base context, which is the identity the system can actually validate.
+     */
+    android.content.Context guestContext();
+
     /** True when the component is this process's proxy component. */
     boolean isProxyComponent(ComponentName component);
 

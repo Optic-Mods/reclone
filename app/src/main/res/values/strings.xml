@@ -99,4 +99,8 @@
     <string name="debug_copy_failed">Could not copy the log</string>
     <string name="debug_share_subject">ReClone debug log</string>
     <string name="apk_picker_unavailable">No app can open APK files</string>
+
+    <!-- Virtual users: one device can host several independent profiles. -->
+    <string name="user_chip">User %1$d</string>
+    <string name="add_user">New user</string>
 </resources>

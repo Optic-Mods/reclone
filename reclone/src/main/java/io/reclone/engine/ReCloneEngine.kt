@@ -24,6 +24,7 @@ import io.reclone.engine.diagnostics.Log
 import io.reclone.engine.diagnostics.LogStore
 import io.reclone.engine.hook.HookManager
 import io.reclone.engine.install.VirtualPackageInstaller
+import io.reclone.engine.install.VirtualStorage
 import io.reclone.engine.ipc.BinderEngineTransport
 import io.reclone.engine.ipc.EngineTransport
 import io.reclone.engine.ipc.GuestObserver
@@ -197,6 +198,10 @@ class ReCloneEngine(
         apps.values.filter { it.userId == userId }.sortedBy { it.label.lowercase() }
     }
 
+    override fun users(): List<Int> = synchronized(lock) {
+        (apps.values.map { it.userId } + DEFAULT_USER_ID).distinct().sorted()
+    }
+
     override fun find(packageName: String, userId: Int): VirtualAppInfo? = synchronized(lock) {
         apps[key(packageName, userId)]
     }
@@ -232,6 +237,9 @@ class ReCloneEngine(
     }
 
     override fun uninstall(packageName: String, userId: Int): Boolean {
+        // The user id is part of the log line on purpose: a per-user uninstall must never look
+        // like it removed the app for everybody.
+        Log.i(TAG, "uninstall $packageName (user $userId)")
         coordinator?.stopApp(packageName, userId)
         permissionManager?.reset(packageName, userId)
         installer?.remove(packageName, userId)
@@ -343,6 +351,7 @@ class ReCloneEngine(
 
     override fun clearData(packageName: String, userId: Int): Boolean {
         val app = find(packageName, userId) ?: return false
+        Log.i(TAG, "clear data $packageName (user $userId)")
         coordinator?.stopApp(packageName, userId)
         permissionManager?.reset(packageName, userId)
         val cleared = installer?.clearData(packageName, userId) ?: false
@@ -408,15 +417,32 @@ class ReCloneEngine(
     }
 
     /**
-     * Re-points records written before the `blackbox/` layout at the migrated install.
+     * Brings on-disk installs up to the current layout.
      *
-     * Older builds stored `<files>/engine-files/engine-virtual/<uid>/<pkg>`; the installer moves
-     * that tree into `blackbox/data/{app,user}/...` on first use. Without this the stored
-     * `virtualApkPath` would keep pointing at a directory that no longer exists and every such app
-     * would ask the user to re-add it.
+     * Two migrations run here, in order:
+     *
+     * 1. the whole `blackbox/` tree of a pre-rename build moves to `virtual/` (and the guest
+     *    external storage that used to live inside it moves into the host's external directory);
+     * 2. every stored record is re-pointed at its install, including apps that still sit in the
+     *    much older `<files>/engine-files/engine-virtual/<uid>/<pkg>` tree.
+     *
+     * Without this the stored `virtualApkPath` would keep pointing at a directory that no longer
+     * exists and every such app would ask the user to re-add it.
      */
     private fun migrateLayouts() {
         val packageInstaller = installer ?: return
+        val context = appContext
+        if (context != null) {
+            val current = try {
+                VirtualStorage.migrateLegacyTree(context)
+            } catch (error: Throwable) {
+                Log.w(TAG, "storage tree migration failed", error)
+                false
+            }
+            if (!current) {
+                Log.w(TAG, "legacy storage could not be fully moved; records are re-homed anyway")
+            }
+        }
         var changed = false
         synchronized(lock) {
             for ((appKey, app) in apps.entries.toList()) {
@@ -548,6 +574,9 @@ class ReCloneEngine(
 
     companion object {
         private const val TAG = "ReCloneEngine"
+
+        /** The virtual user every device starts with, mirroring Android's own user 0. */
+        private const val DEFAULT_USER_ID = 0
         private const val VERSION_NAME = "0.1.0"
         private const val MIN_SUPPORTED_SDK = 28
         private const val TARGET_SDK = 35

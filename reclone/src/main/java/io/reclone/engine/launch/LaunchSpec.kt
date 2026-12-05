@@ -2,6 +2,7 @@ package io.reclone.engine.launch
 
 import io.reclone.engine.api.VirtualAppInfo
 import io.reclone.engine.install.VirtualPackageLayout
+import io.reclone.engine.install.VirtualStorage
 import java.io.File
 
 /**
@@ -82,7 +83,11 @@ data class LaunchSpec(
                 // Virtual external storage lives in the host's external dir, so it cannot be
                 // derived from the APK path alone; without it the guest resolves it itself.
                 externalDir = externalRoot
-                    ?.let { VirtualPackageLayout.externalDirFor(it, app.userId, app.packageName) }
+                    ?.let {
+                        VirtualPackageLayout.externalDirFor(
+                            it, app.userId, app.packageName, VirtualStorage.emulatedUserId()
+                        )
+                    }
                     ?.absolutePath.orEmpty(),
                 processName = processName
             )

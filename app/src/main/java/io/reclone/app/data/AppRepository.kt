@@ -1,5 +1,6 @@
 package io.reclone.app.data
 
+import android.content.SharedPreferences
 import android.net.Uri
 import io.reclone.engine.api.DiagnosticsObserver
 import io.reclone.engine.api.EngineConfiguration
@@ -19,15 +20,30 @@ import io.reclone.engine.api.VirtualEngine
  * the UI currently acts as; passing an explicit id still works for anything that needs to address
  * another user, and nothing here assumes user 0 any more.
  */
-class AppRepository(private val engine: VirtualEngine) {
+class AppRepository(
+    private val engine: VirtualEngine,
+    private val preferences: SharedPreferences? = null
+) {
 
     /**
      * The virtual user the UI acts as.
      *
-     * Defaults to [DEFAULT_USER_ID] so a fresh install behaves exactly as before, but every method
-     * below resolves its default from this property instead of a hard-coded `0`.
+     * Persisted when a [SharedPreferences] is supplied, so the user does not have to pick their
+     * profile again after every restart. Defaults to [DEFAULT_USER_ID] so a fresh install behaves
+     * exactly as before.
      */
-    var activeUserId: Int = DEFAULT_USER_ID
+    var activeUserId: Int
+        get() = preferences?.getInt(KEY_ACTIVE_USER, DEFAULT_USER_ID) ?: inMemoryUserId
+        set(value) {
+            inMemoryUserId = value
+            preferences?.edit()?.putInt(KEY_ACTIVE_USER, value)?.apply()
+        }
+
+    /** Used when no [SharedPreferences] was supplied. */
+    private var inMemoryUserId: Int = DEFAULT_USER_ID
+
+    /** Virtual users that exist, newest last; the switcher renders exactly this list. */
+    fun users(): List<Int> = engine.users()
 
     fun apps(userId: Int = activeUserId): List<VirtualAppInfo> = engine.apps(userId)
 
@@ -68,5 +84,7 @@ class AppRepository(private val engine: VirtualEngine) {
     companion object {
         /** The virtual user a device starts with, mirroring Android's own user 0. */
         const val DEFAULT_USER_ID = 0
+
+        private const val KEY_ACTIVE_USER = "active_virtual_user"
     }
 }
