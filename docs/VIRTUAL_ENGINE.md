@@ -59,11 +59,15 @@ blank window.
 
 | Guest sees | Real location |
 | --- | --- |
-| `/data/data/<pkg>`, `/data/user/<uid>/<pkg>` | `blackbox/data/user/<uid>/<pkg>` |
-| `/data/user_de/<uid>/<pkg>` | `blackbox/data/user_de/<uid>/<pkg>` |
-| `/data/app/<pkg>` | `blackbox/data/app/<pkg>` (base APK, splits and `lib/`) |
-| `/storage/emulated/0/Android/data/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>` |
-| `/storage/emulated/0/Android/obb/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/obb/<pkg>` |
+| `/data/data/<pkg>`, `/data/user/<uid>/<pkg>` | `virtual/users/<uid>/<pkg>` |
+| `/data/user_de/<uid>/<pkg>` | `virtual/users_de/<uid>/<pkg>` |
+| `/data/app/<pkg>` | `virtual/apps/<pkg>` (base APK, splits and `lib/`) |
+| `/storage/emulated/0/Android/data/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>` |
+| `/storage/emulated/0/Android/obb/<pkg>` | `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/obb/<pkg>` |
+
+The guest's own path is kept verbatim below `virtual/<uid>/`, and every alias of the storage root
+(`/sdcard`, `/mnt/sdcard`, `/storage/self/primary`, `/storage/emulated/<n>`) resolves to the same
+target, so an app that hardcodes any of them writes to one place.
 
 The on-disk shape is BlackBox's (`core/env/BEnvironment.java`), not an engine-specific one:
 `data/app/<pkg>` holds `base.apk`, `split/<splitName>.apk`, `lib/*.so` and `package.conf`; the data

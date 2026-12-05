@@ -41,6 +41,15 @@
   Java reflection hooks for the same fields are hidden API and exist only as the fallback for builds
   whose native core is unavailable. `InstrumentationHook.prepare()` builds the instance the native
   side installs, so both paths put the *same* object in place.
+- **The launch record stays host-identified.** `LaunchRewriter` must not put the guest package
+  into the intent component or the `ActivityInfo`: the framework builds a `LoadedApk`/`ContextImpl`
+  (and the activity's base context) from those, and a guest package there is what makes
+  `AppOpsManager.checkPackage` reject every provider call with
+  "Package `<guest>` does not belong to `<host uid>`". The guest activity class travels in the
+  `GUEST_ACTIVITY` extra and `GuestInstrumentation.newActivity` instantiates it from the guest
+  classloader; `GuestInstrumentation.applyGuestConfiguration` then swaps the activity's `mBase` for
+  the guest `Context`, so app code sees guest paths while `getContentResolver`,
+  `getOpPackageName` and `getAttributionSource` keep delegating to the host base.
 
 ## Diagnostics
 
@@ -77,11 +86,15 @@
 - Installs from before this layout (`files/engine-files/engine-virtual/<uid>/<pkg>`) are migrated by
   `ReCloneEngine.migrateLayouts()` on load; never ask the user to re-add an app instead of migrating.
 - Emulated external storage is **not** in the private root: it lives in the host's app-specific
-  external dir, one subtree per virtual user —
-  `/storage/emulated/0/Android/data/<host>/virtual/<uid>/<pkg>` for `Android/data/<pkg>` and
-  `.../virtual/<uid>/obb/<pkg>` for `Android/obb/<pkg>`. That is what makes it real external storage
-  (visible to the user, writable without a storage permission). `VirtualStorage.hostExternalRoot()`
-  is the only place that resolves the host external root; never hard-code `/storage/emulated/0`.
+  external dir, one subtree per virtual user, and keeps the guest's own path below it —
+  `/storage/emulated/0/Android/data/<host>/virtual/<uid>/storage/emulated/<n>/Android/data/<pkg>`
+  (and `.../Android/obb/<pkg>`). Keeping the full path is deliberate: the mapped tree is readable on
+  disk, and any cut-down variant puts `Android/data` and `Android/obb` side by side, which no tool
+  understands. Every alias (`/sdcard`, `/mnt/sdcard`, `/storage/self/primary`, the device's real
+  emulated user) maps to that same target — `VirtualPackageLayout.externalRules()` is the only place
+  that builds them, and its test fails if one guest path gets two targets. That is what makes it real
+  external storage (visible to the user, writable without a storage permission);
+  `VirtualStorage.hostExternalRoot()` is the only place that resolves the host external root.
 - Virtual users: every app is keyed by `(userId, packageName)` and `data/app/<pkg>` is shared by all
   users, so deletion must go through `VirtualPackageLayout.deleteForUser()` — the APK is removed only
   once the last user of that package is gone. `deleteRecursively()` wipes every user and is only for
