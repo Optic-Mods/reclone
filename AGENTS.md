@@ -10,6 +10,11 @@
   `:app:assembleRelease`. There is deliberately no JVM unit-test job; runtime behavior is checked
   from the compiled APK's `RCL` logcat stream. Reports must never claim a local build succeeded.
 - Toolchain is fixed: AGP 8.7.3, Gradle 8.9, Kotlin 1.9.24, JDK 17, compileSdk 35, minSdk 28.
+- **Signing material is never committed.** `signing.properties` and `*.jks` are gitignored; CI writes
+  both from repo secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`) in the "Recreate signing material" step, which must stay *before* Gradle.
+  `app/build.gradle` only enables the upload config when the keystore file exists (`canSign`), so a
+  missing secret produces an unsigned APK rather than a broken build — check the signature step.
 - `CXX5304` ("only understands SDK XML versions up to 3 but ... version 4 was encountered") is a
   **benign warning** printed by the CMake configure step. It does not fail the build and it is not
   caused by our AGP version — it still appears on AGP 8.7.3. Do not "fix" it by bumping the

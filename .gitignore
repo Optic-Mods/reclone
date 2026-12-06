@@ -11,6 +11,13 @@ uploads/
 
 .polydev/
 
+# Release signing material. Never commit this: CI recreates both files from repository secrets
+# (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)
+# before it runs Gradle -- see "Recreate signing material" in .github/workflows/android.yml.
+signing.properties
+*.jks
+*.keystore
+
 # OS files
 .DS_Store
 Thumbs.db

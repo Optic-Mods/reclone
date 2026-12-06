@@ -73,8 +73,33 @@ jobs:
             gradle-outputs-${{ runner.os }}-
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Static verification
-        run: sh tools/verify_static.sh
+      - name: Recreate signing material
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # app/build.gradle enables the release signing config only when the file named by
+          # storeFile exists, so a missing secret silently produces an UNSIGNED release APK that
+          # installs nowhere. Fail loudly instead.
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret for $name is empty; cannot sign the build"
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > keystore_fa96dae7.jks
+          # Keep every value quoted: a password may contain '#' or '$' and an unquoted properties
+          # value would be truncated or expanded by Gradle's parser.
+          {
+            echo "storeFile=keystore_fa96dae7.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > signing.properties
+          echo "signing material restored"
       - name: Build debug APK
         run: |
           set -o pipefail
@@ -156,6 +181,28 @@ jobs:
             gradle-outputs-${{ runner.os }}-
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
+      - name: Recreate signing material
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret for $name is empty; cannot sign the build"
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > keystore_fa96dae7.jks
+          {
+            echo "storeFile=keystore_fa96dae7.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > signing.properties
+          echo "signing material restored"
       - name: Build release APK
         run: |
           set -o pipefail

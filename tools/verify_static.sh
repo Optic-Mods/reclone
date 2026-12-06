@@ -1517,6 +1517,7 @@ PY
 }
 
 check_service_virtualization() {
+    printf '== Guest service virtualization\n'
     python3 - <<'PY'
 import os
 import re
@@ -1561,6 +1562,53 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'guest service starts can still kill the process'; fi
 }
 
+check_release_signing() {
+    printf '== Release signing\n'
+    python3 - <<'PY'
+import os
+import sys
+
+problems = []
+
+workflow = '.github/workflows/android.yml'
+text = open(workflow, encoding='utf-8').read() if os.path.exists(workflow) else ''
+
+# The keystore is no longer committed, so CI must rebuild it from repository secrets.
+for name in ('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD',
+             'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'):
+    if name not in text:
+        problems.append('the workflow never reads the %s secret' % name)
+
+if 'base64 -d' not in text:
+    problems.append('the workflow does not decode ANDROID_KEYSTORE_BASE64 back into a keystore')
+
+if 'signing.properties' not in text:
+    problems.append('the workflow never writes signing.properties, so canSign stays false')
+
+# A recreate step after the build is useless: Gradle has already looked for the keystore.
+for task in ('assembleDebug', 'assembleRelease'):
+    at = text.find(task)
+    if at < 0:
+        problems.append('the workflow no longer builds %s' % task)
+        continue
+    if text.rfind('Recreate signing material', 0, at) < 0:
+        problems.append('%s runs before the signing material is recreated' % task)
+
+# And the local files must stay untracked, or the secret is published again on the next push.
+ignored = open('.gitignore', encoding='utf-8').read() if os.path.exists('.gitignore') else ''
+for entry in ('signing.properties', '*.jks'):
+    if entry not in ignored.split():
+        problems.append('.gitignore does not ignore %s' % entry)
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      CI rebuilds the keystore from secrets before Gradle; the files stay untracked')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'signing material is either committed or not recreated in CI'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1582,6 +1630,7 @@ check_instrumentation_overrides
 check_log_tags
 check_ci_cache
 check_service_virtualization
+check_release_signing
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
