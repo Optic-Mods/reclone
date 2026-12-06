@@ -70,6 +70,10 @@ public class GuestInstrumentation extends Instrumentation {
                 guestClass = environment.launchActivityClassName();
             }
             if (guestClass != null && !guestClass.isEmpty()) {
+                // getActivityInfo() is asked with the proxy's component, so remember which guest
+                // activity this proxy stands for. NativeActivity learns its native library name
+                // from the activity's <meta-data>, which only the guest's manifest declares.
+                GuestActivityRegistry.register(className, guestClass);
                 return super.newActivity(environment.classLoader(), guestClass, intent);
             }
             Log.w(TAG, "virtual launch without a guest activity class; using " + className);

@@ -1,5 +1,7 @@
 package io.reclone.engine.hook.hooks;
 
+import android.content.ComponentName;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.util.Log;
 
@@ -9,6 +11,8 @@ import io.reclone.engine.hook.ClassInvocationStub;
 import io.reclone.engine.hook.Hooks;
 import io.reclone.engine.hook.MethodHook;
 import io.reclone.engine.hook.QuietReflector;
+import io.reclone.engine.runtime.guest.GuestActivityRegistry;
+import io.reclone.engine.runtime.guest.GuestEnvironment;
 import io.reclone.engine.runtime.guest.GuestPermissionState;
 
 /**
@@ -157,6 +161,76 @@ public final class PackageManagerHook extends ClassInvocationStub {
                 return method.invoke(who, args);
             }
             return new String[]{runtime.packageName()};
+        }
+    }
+
+    /**
+     * The guest resolves its activity through a host proxy component, so a plain lookup answers for
+     * the <em>proxy</em> and the guest's declared {@code <meta-data>} is lost. {@code NativeActivity}
+     * reads {@code android.app.lib_name} from there and falls back to {@code "main"}, which is why a
+     * guest whose entry library is named anything else died in {@code onCreate} with
+     * "Unable to find native library main". Answer from the guest's own manifest when we can.
+     */
+    @Hooks.ProxyMethod("getActivityInfo")
+    public static final class GetActivityInfo extends MethodHook {
+
+        public GetActivityInfo() {
+            super("getActivityInfo");
+        }
+
+        @Override
+        public Object hook(Object who, Method method, Object[] args) {
+            Object result;
+            try {
+                result = method.invoke(who, args);
+            } catch (Throwable error) {
+                io.reclone.engine.diagnostics.Log.w(TAG,
+                        "getActivityInfo: host delegate failed: " + error);
+                return null;
+            }
+            if (result instanceof ActivityInfo) {
+                fill((ActivityInfo) result, args);
+            }
+            return result;
+        }
+
+        private static void fill(ActivityInfo info, Object[] args) {
+            try {
+                if (!GuestEnvironment.isReady()) {
+                    return;
+                }
+                GuestEnvironment environment = GuestEnvironment.get();
+                String className = requestedClass(args, environment);
+                if (className == null) {
+                    return;
+                }
+                ActivityInfo declared = environment.activityInfoFor(className);
+                if (declared == null) {
+                    return;
+                }
+                if (info.metaData == null || info.metaData.isEmpty()) {
+                    info.metaData = declared.metaData;
+                }
+            } catch (Throwable error) {
+                io.reclone.engine.diagnostics.Log.w(TAG, "getActivityInfo: " + error);
+            }
+        }
+
+        /**
+         * The class name the caller means: a running proxy maps back to its guest activity, and a
+         * component that already names the guest package is taken as-is.
+         */
+        private static String requestedClass(Object[] args, GuestEnvironment environment) {
+            if (args == null || args.length == 0 || !(args[0] instanceof ComponentName)) {
+                return null;
+            }
+            ComponentName component = (ComponentName) args[0];
+            String guest = GuestActivityRegistry.guestClassFor(component.getClassName());
+            if (guest != null) {
+                return guest;
+            }
+            return environment.packageName().equals(component.getPackageName())
+                    ? component.getClassName() : null;
         }
     }
 

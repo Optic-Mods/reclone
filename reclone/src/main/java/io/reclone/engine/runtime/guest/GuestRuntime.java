@@ -44,6 +44,7 @@ import io.reclone.engine.hook.hooks.HandlerCallbackHook;
 import io.reclone.engine.hook.hooks.InstrumentationHook;
 import io.reclone.engine.hook.hooks.NativeActivityThreadFallback;
 import io.reclone.engine.hook.hooks.PackageManagerHook;
+import io.reclone.engine.install.GuestManifest;
 import io.reclone.engine.install.VirtualPackageLayout;
 import io.reclone.engine.install.VirtualStorage;
 import io.reclone.engine.nativebridge.NativeCore;
@@ -82,6 +83,15 @@ public final class GuestRuntime implements GuestEnvironment {
     private final File deviceProtectedDir;
     private final File externalDir;
     private final List<String> splitApkPaths;
+
+    /**
+     * Lazily parsed declaration from the APK's own {@code AndroidManifest.xml}. The platform's
+     * {@code getPackageArchiveInfo} drops things the guest needs at runtime — most notably the
+     * {@code <meta-data>} the activity declares, which is how {@code NativeActivity} learns the
+     * name of the native library to load.
+     */
+    private volatile GuestManifest manifest;
+    private volatile boolean manifestParsed;
     private final List<String> splitNames;
     private final File libDir;
     private final ClassLoader classLoader;
@@ -310,6 +320,15 @@ public final class GuestRuntime implements GuestEnvironment {
             applicationInfo.dataDir = dataDir.getAbsolutePath();
             applicationInfo.deviceProtectedDataDir = deviceProtectedDir.getAbsolutePath();
             applicationInfo.nativeLibraryDir = libDir.getAbsolutePath();
+            // The archive parser drops <meta-data> when the platform decides not to hand it over,
+            // and the guest's own declaration is authoritative for things like
+            // android.app.lib_name. Fill it in when the platform left it empty, never overwrite.
+            if (applicationInfo.metaData == null || applicationInfo.metaData.isEmpty()) {
+                GuestManifest declared = GuestManifest.read(new File(apkPath));
+                if (declared != null) {
+                    applicationInfo.metaData = declared.applicationMetaData();
+                }
+            }
             if (!splitApkPaths.isEmpty()) {
                 // Without these the framework treats the app as base-only: split dex files and
                 // split resources are never looked up, which is the classic "install looks fine,
@@ -927,7 +946,59 @@ public final class GuestRuntime implements GuestEnvironment {
 
     @Override
     public ActivityInfo activityInfoFor(String className) {
-        return className != null ? activities.get(className) : null;
+        ActivityInfo info = className != null ? activities.get(className) : null;
+        if (info != null) {
+            applyDeclaredMetaData(info);
+        }
+        return info;
+    }
+
+    @Override
+    public GuestManifest manifest() {
+        if (!manifestParsed) {
+            manifest = GuestManifest.read(new File(apkPath));
+            manifestParsed = true;
+            if (manifest == null) {
+                Log.w(TAG, "could not parse the guest manifest; declared meta-data is unavailable");
+            }
+        }
+        return manifest;
+    }
+
+    /**
+     * Restores the {@code <meta-data>} the guest declared for an activity. The platform's
+     * archive scan is not guaranteed to carry it, and without it {@code NativeActivity} cannot
+     * resolve {@code android.app.lib_name} and falls back to {@code libmain.so}.
+     */
+    private void applyDeclaredMetaData(ActivityInfo info) {
+        if (info.metaData != null && !info.metaData.isEmpty()) {
+            return;
+        }
+        GuestManifest.Activity declared = declaredActivity(info.name);
+        if (declared == null || declared.metaData.isEmpty()) {
+            return;
+        }
+        info.metaData = new android.os.Bundle(declared.metaData);
+    }
+
+    /** Looks up a guest activity by class name, tolerating relative names such as {@code .Main}. */
+    private GuestManifest.Activity declaredActivity(String className) {
+        GuestManifest declared = manifest();
+        if (declared == null || className == null) {
+            return null;
+        }
+        GuestManifest.Activity found = declared.activity(className);
+        if (found != null) {
+            return found;
+        }
+        return declared.activity(packageNameForClass(className));
+    }
+
+    private String packageNameForClass(String className) {
+        if (className.startsWith(".")) {
+            return packageName + className;
+        }
+        return className.indexOf('.') < 0 ? packageName + "." + className : className;
     }
 
     @Override

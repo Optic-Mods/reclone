@@ -3,6 +3,7 @@ package io.reclone.engine.runtime.guest;
 import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.content.res.Resources;
+import io.reclone.engine.install.GuestManifest;
 
 /**
  * The guest state the hooks are allowed to see.
@@ -36,6 +37,14 @@ public interface GuestEnvironment {
 
     /** Activity info for a guest activity class, or {@code null} when it is not declared. */
     ActivityInfo activityInfoFor(String className);
+
+    /**
+     * The guest APK's own manifest, or {@code null} when it could not be read. Hooks use it to fill
+     * the fields the platform's archive parser drops.
+     */
+    default GuestManifest manifest() {
+        return null;
+    }
 
     /**
      * Activity a bare launch resolves to, or {@code null} when the package declares none.

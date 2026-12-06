@@ -73,6 +73,15 @@
   runs under. Returning `checkResult()` unconditionally shadowed a permission the user had already
   granted to ReClone, so guests saw `PERMISSION_DENIED` for permissions the host held. `AppOpsHook`
   already works this way (`decide()` returns null → delegate); copy that pattern.
+- **The guest declares things the archive parser drops.** `getPackageArchiveInfo` does not reliably
+  hand back component `<meta-data>`, and `NativeActivity` reads `android.app.lib_name` from *the
+  activity's* meta-data — without it it loads `libmain.so` and dies in `onCreate` with "Unable to find
+  native library main". So `AxmlParser`/`GuestManifest` parse the APK's binary `AndroidManifest.xml`
+  directly, and the `getActivityInfo` hook copies the guest activity's meta-data onto the answer.
+  The guest activity is reached through a host proxy, so `getActivityInfo` is called with the *proxy*
+  component: `GuestActivityRegistry` records proxy → guest in `GuestInstrumentation.newActivity`, and
+  that mapping is the only way back. `getActivityInfo` passes through this hook or the guest silently
+  keeps the proxy's (empty) meta-data.
 - **Guest service starts must never reach AMS.** The guest shares the host uid, so
   `startService`/`startForegroundService` on a guest-owned component is rejected by the real
   service ("Not allowed to start service ... not exported from uid N") and the `SecurityException`

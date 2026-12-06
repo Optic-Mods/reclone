@@ -1650,6 +1650,64 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'a guest permission check can shadow the real grant'; fi
 }
 
+check_activity_metadata() {
+    printf '== Guest activity meta-data\n'
+    python3 - <<'PY'
+import os
+import sys
+
+root = 'reclone/src/main/java/io/reclone/engine'
+hook = os.path.join(root, 'hook/hooks/PackageManagerHook.java')
+instrumentation = os.path.join(root, 'runtime/guest/GuestInstrumentation.java')
+runtime = os.path.join(root, 'runtime/guest/GuestRuntime.java')
+manifest = os.path.join(root, 'install/GuestManifest.java')
+parser = os.path.join(root, 'install/AxmlParser.java')
+registry = os.path.join(root, 'runtime/guest/GuestActivityRegistry.java')
+
+problems = []
+texts = {}
+for path in (hook, instrumentation, runtime, manifest, parser, registry):
+    if not os.path.exists(path):
+        problems.append('%s is missing' % os.path.basename(path))
+        continue
+    texts[path] = open(path, encoding='utf-8').read()
+
+if problems:
+    for problem in problems:
+        print('FAIL  %s' % problem)
+    sys.exit(1)
+
+# NativeActivity reads android.app.lib_name from the *activity's* meta-data and falls back to
+# "main" when it cannot. The guest declares it in its own manifest; the platform's archive
+# parser and a plain getActivityInfo() for the proxy component both lose it, so the app died
+# in onCreate looking for libmain.so that its APK never contained.
+if '@Hooks.ProxyMethod("getActivityInfo")' not in texts[hook]:
+    problems.append('getActivityInfo is not bound to the proxy; the guest keeps the host answer')
+if 'GuestActivityRegistry' not in texts[hook]:
+    problems.append('getActivityInfo cannot map a proxy component back to its guest activity')
+if 'activityInfoFor(' not in texts[hook]:
+    problems.append('getActivityInfo does not read the guest declaration')
+if 'GuestActivityRegistry.register(' not in texts[instrumentation]:
+    problems.append('nothing records which guest activity a proxy stands for')
+if 'GuestManifest.read(' not in texts[runtime]:
+    problems.append('the guest manifest is never parsed')
+if 'GuestManifest' not in texts[runtime]:
+    problems.append('GuestRuntime does not expose the parsed manifest')
+if 'android.app.lib_name' not in texts[manifest]:
+    problems.append('the manifest model does not resolve android.app.lib_name')
+# A parser is the only way to read a compiled manifest without hidden platform APIs.
+if 'readManifest' not in texts[parser]:
+    problems.append('the binary manifest parser is missing')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      the guest activity keeps its declared meta-data, so lib_name reaches NativeActivity')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'a guest activity loses its declared meta-data'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1673,6 +1731,7 @@ check_ci_cache
 check_service_virtualization
 check_release_signing
 check_permission_host_fallback
+check_activity_metadata
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
