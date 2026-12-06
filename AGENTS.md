@@ -67,6 +67,12 @@
   consume it *before* `ActivityStartInterceptor` runs, otherwise the start crashes the guest with
   "not exported from uid" and the app never receives `onRequestPermissionsResult`. Decisions travel
   to the host on the existing `IGuestProcess` binder and back via `onPermissionResult`.
+- **A permission check must never invent a denial.** `PackageManagerHook` may only answer from
+  `GuestPermissionState` for permissions with an explicit per-guest decision (`isKnown`); everything
+  else must delegate to the real service, which answers for the host uid — the uid the guest actually
+  runs under. Returning `checkResult()` unconditionally shadowed a permission the user had already
+  granted to ReClone, so guests saw `PERMISSION_DENIED` for permissions the host held. `AppOpsHook`
+  already works this way (`decide()` returns null → delegate); copy that pattern.
 - **Guest service starts must never reach AMS.** The guest shares the host uid, so
   `startService`/`startForegroundService` on a guest-owned component is rejected by the real
   service ("Not allowed to start service ... not exported from uid N") and the `SecurityException`

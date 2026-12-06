@@ -56,6 +56,26 @@ public final class PackageManagerHook extends ClassInvocationStub {
         }
     }
 
+    /**
+     * An explicit per-guest decision (the user answered a dialog for this clone) always wins.
+     * With no decision we must NOT invent a denial: the guest runs inside the host process under
+     * the host UID, so the real service is the only authority on whether that permission is
+     * genuinely held. Answering DENIED from an empty map is what broke every app whose host had
+     * already been granted the permission.
+     */
+    private static Object resolve(String permission, Object who, Method method, Object[] args) {
+        if (GuestPermissionState.isKnown(permission)) {
+            return GuestPermissionState.checkResult(permission);
+        }
+        try {
+            return method.invoke(who, args);
+        } catch (Throwable error) {
+            io.reclone.engine.diagnostics.Log.w(TAG,
+                    "check " + permission + ": host delegate failed: " + error);
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+    }
+
     @Hooks.ProxyMethod("checkPermission")
     public static final class CheckPermission extends MethodHook {
 
@@ -66,7 +86,7 @@ public final class PackageManagerHook extends ClassInvocationStub {
         @Override
         public Object hook(Object who, Method method, Object[] args) {
             String permission = args != null && args.length > 0 ? (String) args[0] : null;
-            return GuestPermissionState.checkResult(permission);
+            return resolve(permission, who, method, args);
         }
     }
 
@@ -80,7 +100,7 @@ public final class PackageManagerHook extends ClassInvocationStub {
         @Override
         public Object hook(Object who, Method method, Object[] args) {
             String permission = args != null && args.length > 0 ? (String) args[0] : null;
-            return GuestPermissionState.checkResult(permission);
+            return resolve(permission, who, method, args);
         }
     }
 

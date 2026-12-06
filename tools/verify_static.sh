@@ -1609,6 +1609,47 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'signing material is either committed or not recreated in CI'; fi
 }
 
+check_permission_host_fallback() {
+    printf '== Permission host fallback\n'
+    python3 - <<'PY'
+import os
+import sys
+
+path = 'reclone/src/main/java/io/reclone/engine/hook/hooks/PackageManagerHook.java'
+problems = []
+
+if not os.path.exists(path):
+    print('FAIL  PackageManagerHook.java is missing')
+    sys.exit(1)
+
+text = open(path, encoding='utf-8').read()
+
+# The guest runs under the host UID, so the real service is the only authority on whether a
+# permission is actually held. Answering from GuestPermissionState alone reports DENIED for
+# everything until a per-guest decision exists -- which is exactly the "host granted it in
+# Settings but the guest still cannot use it" bug. No decision must mean "ask the service".
+if 'GuestPermissionState.isKnown(' not in text:
+    problems.append('PackageManagerHook answers permission checks without consulting the host')
+if 'method.invoke(who, args)' not in text:
+    problems.append('PackageManagerHook never delegates to the real package manager')
+# Both check hooks must route through the shared resolver, which is what consults isKnown() and
+# falls back to the service. A call count keeps one of them from being quietly reverted.
+if text.count('resolve(permission, who, method, args)') < 2:
+    problems.append('checkPermission/checkSelfPermission do not both use the host fallback')
+
+for method in ('checkPermission', 'checkSelfPermission'):
+    if 'super("%s")' % method not in text:
+        problems.append('the %s hook is missing' % method)
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      unknown permissions defer to the real service, so host grants apply to guests')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'a guest permission check can shadow the real grant'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1631,6 +1672,7 @@ check_log_tags
 check_ci_cache
 check_service_virtualization
 check_release_signing
+check_permission_host_fallback
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"
