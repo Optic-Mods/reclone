@@ -151,7 +151,13 @@ public class GuestInstrumentation extends Instrumentation {
 
     @Override
     public void callActivityOnStop(Activity activity) {
-        super.callActivityOnStop(activity);
+        // The guest shares the host process, so anything it throws in a lifecycle callback takes
+        // ReClone down with it. A real app gets its own process and dies alone; keep that isolation.
+        try {
+            super.callActivityOnStop(activity);
+        } catch (Throwable error) {
+            Log.w(TAG, "guest threw in onStop: " + error);
+        }
     }
 
     @Override

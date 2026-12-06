@@ -1516,6 +1516,51 @@ PY
     if [ $? -eq 0 ]; then pass; else fail 'the CI build cache regressed'; fi
 }
 
+check_service_virtualization() {
+    python3 - <<'PY'
+import os
+import re
+import sys
+
+problems = []
+
+hook = open('reclone/src/main/java/io/reclone/engine/hook/hooks/ActivityManagerHook.java').read()
+interceptor_path = 'reclone/src/main/java/io/reclone/engine/hook/ServiceStartInterceptor.java'
+if not os.path.exists(interceptor_path):
+    problems.append('ServiceStartInterceptor is missing')
+    interceptor = ''
+else:
+    interceptor = open(interceptor_path).read()
+
+if 'ServiceStartInterceptor.intercept(args, environment)' not in hook:
+    problems.append('ActivityManagerHook no longer virtualizes startService')
+
+# The redirect must return the component the guest asked for instead of calling through, or the
+# real ActivityManagerService still sees a guest component and throws "not exported from uid".
+call = hook.find('ServiceStartInterceptor.intercept(args, environment)')
+super_call = hook.find('return super.invoke(proxy, method, args);')
+if call >= 0 and super_call >= 0 and call > super_call:
+    problems.append('startService redirect runs after the binder call, so it cannot stop the crash')
+
+if 'guestPackage' in interceptor or 'packageName()' not in interceptor:
+    problems.append('ServiceStartInterceptor does not compare against the guest package')
+
+instrumentation = open('reclone/src/main/java/io/reclone/engine/runtime/guest/GuestInstrumentation.java').read()
+stop = re.search(r'callActivityOnStop\(Activity activity\)\s*\{(.*?)\n    \}', instrumentation, re.S)
+if not stop:
+    problems.append('GuestInstrumentation.callActivityOnStop is gone')
+elif 'catch (Throwable' not in stop.group(1):
+    problems.append('callActivityOnStop lets a guest exception kill the host process')
+
+for problem in problems:
+    print('FAIL  %s' % problem)
+if not problems:
+    print('      guest service starts never reach AMS; a guest crash in onStop cannot kill the host')
+sys.exit(1 if problems else 0)
+PY
+    if [ $? -eq 0 ]; then pass; else fail 'guest service starts can still kill the process'; fi
+}
+
 printf 'ReClone static verification\n\n'
 check_xml
 check_resources
@@ -1536,6 +1581,7 @@ check_guest_lifecycle
 check_instrumentation_overrides
 check_log_tags
 check_ci_cache
+check_service_virtualization
 check_activity_redirect
 
 printf '\n%d checks, %d failure(s)\n' "$CHECKS" "$FAILURES"

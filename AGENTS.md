@@ -62,6 +62,19 @@
   consume it *before* `ActivityStartInterceptor` runs, otherwise the start crashes the guest with
   "not exported from uid" and the app never receives `onRequestPermissionsResult`. Decisions travel
   to the host on the existing `IGuestProcess` binder and back via `onPermissionResult`.
+- **Guest service starts must never reach AMS.** The guest shares the host uid, so
+  `startService`/`startForegroundService` on a guest-owned component is rejected by the real
+  service ("Not allowed to start service ... not exported from uid N") and the `SecurityException`
+  is thrown straight into guest code, killing the webview/app. `ServiceStartInterceptor.intercept`
+  runs inside `ActivityManagerHook.invoke` before `super.invoke` and returns the requested
+  `ComponentName`, so the caller sees a successful start and nothing leaves the process. Services
+  are reported, not executed: there is still no service dispatcher.
+- **A guest exception in a lifecycle callback kills the host process.** `GuestInstrumentation`
+  wraps `callActivityOnStop` for this reason: OneSignal scheduled a `JobScheduler` job from
+  `onStop`, AMS rejected it ("uid N cannot schedule job in <guest pkg>") and the uncaught
+  exception took ReClone down. Real apps get their own process and die alone; reproduce that.
+  `JobScheduler` itself is not virtualized yet, so guest background jobs still fail — they just no
+  longer kill the process.
 - **Never invent a framework override — check the reference first.** `android.app.Instrumentation`
   has no `callActivityOnActivityResult`; adding one fails `:reclone:compileDebugJavaWithJavac` with
   `method does not override or implement a method from a supertype` and stops the whole debug build.

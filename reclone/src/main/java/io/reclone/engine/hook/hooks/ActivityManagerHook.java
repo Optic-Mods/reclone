@@ -1,5 +1,6 @@
 package io.reclone.engine.hook.hooks;
 
+import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +14,7 @@ import io.reclone.engine.hook.ClassInvocationStub;
 import io.reclone.engine.hook.Hooks;
 import io.reclone.engine.hook.MethodHook;
 import io.reclone.engine.hook.QuietReflector;
+import io.reclone.engine.hook.ServiceStartInterceptor;
 import io.reclone.engine.runtime.guest.GuestEnvironment;
 import io.reclone.engine.runtime.guest.GuestPermissionRequests;
 import io.reclone.engine.runtime.guest.GuestPermissionState;
@@ -59,6 +61,16 @@ public final class ActivityManagerHook extends ClassInvocationStub {
             if (Build.VERSION.SDK_INT < 29
                     && ActivityStartInterceptor.isStartCall(method.getName())) {
                 ActivityStartInterceptor.intercept(args, environment);
+            }
+            // A guest service lives in this process but is not a component of the host package, so
+            // the real ActivityManagerService rejects the start outright: uid <host> "not exported
+            // from uid", or for foreground starts the same check plus the 5 s startForeground
+            // deadline. Answer with the component the guest asked for and never let it leave; the
+            // guest believes it started (nothing else is possible until guest services are
+            // actually dispatched onto the proxy services).
+            ComponentName virtual = ServiceStartInterceptor.intercept(args, environment);
+            if (virtual != null) {
+                return virtual;
             }
         }
         return super.invoke(proxy, method, args);
